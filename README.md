@@ -7,6 +7,7 @@
 ![Python](https://img.shields.io/badge/python-3.9%2B-3776AB)
 ![Extractor](https://img.shields.io/badge/extractor-7--Zip-4B5563)
 ![License](https://img.shields.io/badge/license-MIT-green)
+[![CI](https://github.com/Sakyoriii/prekikoeru/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Sakyoriii/prekikoeru/actions/workflows/ci.yml)
 
 面向 Windows 的本地压缩包整理流水线：把从论坛、网盘、群聊收来的——被改过后缀、被分卷、套娃、隐写、加了密码、文件名还全是 Shift-JIS 乱码——压缩包，自动完成 **识别 → 解压 → 修乱码 → 去套娃 → 过滤 → 补 RJ 号 → DLsite 元数据改名**，直接产出可以交给 Kikoeru 入库的目录。
 
