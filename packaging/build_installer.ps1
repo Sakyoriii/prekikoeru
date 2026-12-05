@@ -1,6 +1,7 @@
 ﻿param(
     [string]$Version = "2.1.0",
     [string]$Root = "",
+    [string]$Python = "",
     [switch]$SkipUninstaller
 )
 
@@ -10,13 +11,25 @@ if (-not (Test-Path $csc)) { $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.303
 if (-not (Test-Path $csc)) { throw "找不到 csc.exe（需要 .NET Framework 4.x）" }
 
 if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
+if (-not $Python) {
+    if ($env:PK_PYTHON) {
+        $Python = $env:PK_PYTHON
+    } else {
+        $venv = Join-Path (Split-Path -Parent $Root) "_progtest\qtvenv2\Scripts\python.exe"
+        $Python = if (Test-Path $venv) { $venv } else { "python" }
+    }
+}
+if (-not (Test-Path $Python) -and $Python -ne "python") { $Python = "python" }
+
 $dist = Join-Path $Root "dist\prekikoeru"
 $release = Join-Path $Root "dist\release"
 $installerDir = Join-Path $Root "packaging\installer"
 $icon = Join-Path $Root "packaging\icon.ico"
 $payload = Join-Path $Root "dist\payload.zip"
 $setupName = "prekikoeru-V$Version-win64-setup.exe"
+$portableName = "prekikoeru-V$Version-win64-portable.zip"
 $setupPath = Join-Path $release $setupName
+$portablePath = Join-Path $release $portableName
 
 if (-not (Test-Path (Join-Path $dist "prekikoeru.exe"))) {
     throw "找不到 $dist\prekikoeru.exe，先跑 packaging\build_web.ps1"
@@ -33,23 +46,27 @@ if (-not $SkipUninstaller) {
     Write-Host "uninstall.exe -> $uninst"
 }
 
-# 2) payload.zip：程序文件，排除 data / 文档
+# 2) payload.zip / portable.zip：只放程序文件，排除 data 与文档
 if (Test-Path $payload) { Remove-Item $payload -Force }
-& (Join-Path (Split-Path -Parent $Root) "_progtest\qtvenv2\Scripts\python.exe") -c @"
+& $Python -c @"
 import zipfile
 from pathlib import Path
 src = Path(r'$dist')
-out = Path(r'$payload')
-n = 0
-with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-    for p in sorted(src.rglob('*')):
-        rel = p.relative_to(src)
-        if p.is_dir() or rel.parts[:1] == ('data',) or p.suffix.lower() == '.md':
-            continue
-        z.write(p, rel.as_posix()); n += 1
-print('payload', n, 'files', round(out.stat().st_size / 1024 / 1024, 1), 'MB')
+def pack(out_path, compresslevel):
+    n = 0
+    with zipfile.ZipFile(out_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=compresslevel) as z:
+        for p in sorted(src.rglob('*')):
+            rel = p.relative_to(src)
+            if p.is_dir() or rel.parts[:1] == ('data',) or p.suffix.lower() == '.md':
+                continue
+            z.write(p, rel.as_posix()); n += 1
+    return n, out_path.stat().st_size
+n, size = pack(Path(r'$payload'), 6)
+print('payload', n, 'files', round(size / 1024 / 1024, 1), 'MB')
+n, size = pack(Path(r'$portablePath'), 5)
+print('portable', n, 'files', round(size / 1024 / 1024, 1), 'MB')
 "@
-if ($LASTEXITCODE -ne 0) { throw "payload.zip 生成失败" }
+if ($LASTEXITCODE -ne 0) { throw "payload/portable 生成失败" }
 
 # 3) setup.exe：内嵌 payload，图标同 app
 & $csc /nologo /codepage:65001 /target:winexe /out:$setupPath "/win32icon:$icon" `
@@ -60,11 +77,16 @@ if ($LASTEXITCODE -ne 0) { throw "payload.zip 生成失败" }
 if ($LASTEXITCODE -ne 0) { throw "安装程序编译失败" }
 
 # 4) 收尾：哈希清单 + 删除中间 payload
-$hash = (Get-FileHash $setupPath -Algorithm SHA256).Hash.ToLower()
-"$hash  $setupName" | Set-Content (Join-Path $release "SHA256SUMS.txt") -Encoding ASCII
+$lines = @()
+foreach ($f in @($setupPath, $portablePath)) {
+    $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+    $lines += "$h  $(Split-Path -Leaf $f)"
+}
+$lines | Set-Content (Join-Path $release "SHA256SUMS.txt") -Encoding ASCII
 Remove-Item $payload -Force
 
-$size = [math]::Round((Get-Item $setupPath).Length / 1MB, 2)
 Write-Host ""
-Write-Host "OK  $setupPath"
-Write-Host "    $size MB  sha256=$hash"
+foreach ($f in @($setupPath, $portablePath)) {
+    $size = [math]::Round((Get-Item $f).Length / 1MB, 2)
+    Write-Host ("OK  {0}  {1} MB" -f $f, $size)
+}

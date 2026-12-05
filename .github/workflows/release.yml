@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要重新打包并上传的已有 tag（例如 v2.1.0）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build + publish (Windows)
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 校验 tag 与 pyproject 版本一致
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = $env:RELEASE_TAG.Trim()
+          if (-not $tag.StartsWith('v')) { throw "tag 必须以 v 开头：$tag" }
+          $tagVer = $tag.Substring(1)
+          if ($ver -ne $tagVer) {
+            throw "pyproject 版本 $ver 与 tag $tag 不一致；先改版本号再打 tag"
+          }
+          "release version = $ver"
+
+      - name: 安装 Python 依赖
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,web]"
+
+      - name: 构建前端（单文件 index.html）
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: PyInstaller onedir
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_web.ps1 -Python $py
+
+      - name: installer + portable
+        shell: pwsh
+        run: |
+          $py = (Get-Command python).Source
+          $ver = $env:RELEASE_TAG.Trim().Substring(1)
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -Version $ver -Python $py
+
+      - name: 列出产物
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\release | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize
+          Get-Content dist\release\SHA256SUMS.txt
+
+      - name: 发布到 GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:RELEASE_TAG.Trim()
+          $files = @(Get-ChildItem dist\release\* -Include *.exe, *.zip, SHA256SUMS.txt | ForEach-Object { $_.FullName })
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "release $tag 已存在，覆盖上传资产"
+            gh release upload $tag $files --clobber
+          } else {
+            Write-Host "创建 release $tag"
+            gh release create $tag $files --title "prekikoeru $($tag.Substring(1))" --generate-notes
+          }
+          gh release view $tag
