@@ -307,7 +307,8 @@ npm run build
 
 * 真实 7z / 并发矩阵 / UI 冒烟脚本：`scripts/real_7z_matrix.py`、`scripts/v21_real_matrix.py`、`scripts/v21_ui_smoke.py`。
 * 打包：`packaging/build_web.ps1` + `packaging/prekikoeru-web.spec`（PyInstaller onedir）。
-
+* CI：`.github/workflows/ci.yml` —— push / PR 时跑 `pytest` + `tsc` + `vite build`。
+* 发版：推 `vX.Y.Z` 标签触发 `.github/workflows/release.yml`，自动构建并上传 `setup.exe` / `portable.zip` / `SHA256SUMS.txt` 到 Release。
 </details>
 
 <details>
