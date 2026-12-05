@@ -9,6 +9,11 @@ on:
         description: "要重新打包并上传的已有 tag（例如 v2.1.0）"
         required: true
         type: string
+      ref:
+        description: "从哪个分支/提交构建（默认 main）"
+        required: false
+        default: main
+        type: string
 
 permissions:
   contents: write
@@ -27,7 +32,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
+          # tag push → 构建该 tag 的树；手动触发 → 默认构建 main（配合 -f ref=...）
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref_name }}
           fetch-depth: 0
 
       - uses: actions/setup-python@v5
@@ -101,3 +107,4 @@ jobs:
             gh release create $tag $files --title "prekikoeru $($tag.Substring(1))" --generate-notes
           }
           gh release view $tag
+
