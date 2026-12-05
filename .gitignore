@@ -1,0 +1,21 @@
+# Python
+*.pyc
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# 构建产物
+build/
+dist/
+web/node_modules/
+web/dist/
+packaging/*.spec.bak
+
+# 运行数据
+data/
+recycle/
+*.log
+web/tsconfig.tsbuildinfo
+

@@ -1,0 +1,504 @@
+:root{
+  --bg:#eff1f4;
+  --panel:#ffffff;
+  --line:#e4e7ec;
+  --line-soft:rgba(15,23,42,.055);
+  --text:#171b21;
+  --muted:#5a6472;
+  --faint:#7c8592;
+  --accent:#2f6feb;
+  --ok:#1a7f37;
+  --warn:#8a5d00;
+  --bad:#cf222e;
+  --attn:#7b3fd1;
+  --idle:#9aa3ae;
+}
+*{box-sizing:border-box}
+#root{display:flex;flex-direction:column;height:100%;min-height:0}
+html,body{height:100%;overflow:hidden}
+body{
+  margin:0;background:var(--bg);color:var(--text);
+  font:13px/1.5 "Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased;display:flex;flex-direction:column;
+}
+
+/* ---------- top bar ---------- */
+.topbar{
+  height:52px;flex:0 0 52px;display:flex;align-items:center;gap:14px;
+  padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line);
+}
+.mark{width:28px;height:28px;border-radius:8px;background:#12161b;color:#fff;
+  display:grid;place-items:center;font:600 12px/1 "Segoe UI",sans-serif;letter-spacing:.3px}
+.titles{display:flex;flex-direction:column;gap:0}
+.titles b{font-size:13.5px;font-weight:600}
+.titles span{font-size:12px;color:var(--faint)}
+.batch{display:flex;align-items:center;gap:9px;margin-left:4px;padding-left:16px;border-left:1px solid var(--line)}
+.batch .k{font-size:12px;color:var(--faint)}
+.batch .v{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.mini{display:flex;height:5px;width:132px;border-radius:3px;overflow:hidden;background:#eceef2;gap:1px}
+.mini i{display:block;height:100%;min-width:2px}
+.spacer{flex:1}
+.btn{height:32px;padding:0 14px;border-radius:7px;border:1px solid var(--line);background:#fff;
+  color:var(--text);font:13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:#f6f8fa;border-color:#d3d8e0}
+.btn.primary{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:600;padding:0 18px}
+.btn.primary:hover{background:#1a63d6}
+
+/* ---------- filter row ---------- */
+.filters{
+  height:44px;flex:0 0 44px;display:flex;align-items:center;gap:4px;
+  padding:0 12px 0 14px;background:var(--panel);border-bottom:1px solid var(--line);
+}
+.chip{height:28px;padding:0 11px;border-radius:7px;border:1px solid transparent;background:transparent;
+  color:var(--muted);font:13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
+.chip:hover{background:#f2f4f7;color:var(--text)}
+.chip.on{background:#eaf1fe;border-color:#cfdefb;color:#1750bd;font-weight:600}
+.chip b{font-weight:600;font-variant-numeric:tabular-nums;font-size:12.5px;opacity:.9}
+.chip .dot{width:6px;height:6px;border-radius:50%}
+.out{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--faint);
+  margin-left:auto;padding-left:16px;border-left:1px solid var(--line);min-width:0}
+.out code{font:12px/1 "Cascadia Mono",Consolas,monospace;color:var(--muted);
+  max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.out button{border:0;background:none;color:var(--accent);font:12px/1 inherit;cursor:pointer;padding:2px 4px}
+.out button:hover{text-decoration:underline}
+
+/* ---------- queue ---------- */
+.queue{flex:1;overflow:auto;background:var(--panel);margin:10px 12px 0;border:1px solid var(--line);
+  border-radius:10px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+.head,.row{
+  display:grid;grid-template-columns:minmax(0,1fr) 150px 62px 118px 64px 86px;
+  gap:14px;align-items:center;padding:0 14px 0 18px;
+}
+.head{position:sticky;top:0;z-index:5;height:32px;background:#fafbfc;border-bottom:1px solid var(--line);
+  font-size:12px;font-weight:600;letter-spacing:.2px;color:#68717d}
+.head .r{text-align:right}
+
+.row{position:relative;height:36px;border-bottom:1px solid var(--line-soft);--p:0%}
+.row:last-child{border-bottom:0}
+.row::before{content:"";position:absolute;z-index:3;left:0;top:0;bottom:0;width:3px;background:var(--rail,transparent)}
+.row .fill,.row .edge{position:absolute;top:0;bottom:0;pointer-events:none}
+.row .fill{left:0;width:var(--p);background:linear-gradient(90deg,rgba(47,111,235,.09),rgba(47,111,235,.19));
+  border-right:1.5px solid rgba(47,111,235,.30)}
+.row .edge{left:var(--p);width:10px;background:linear-gradient(90deg,rgba(47,111,235,.16),rgba(47,111,235,0))}
+.row.done .fill,.row.done .edge{display:none}
+.row.failed{background:rgba(207,34,46,.04)}
+.row.skipped .title,.row.skipped .rj,.row.skipped .meta{color:#6b7480}
+.row:hover{background:#f7f9fc;box-shadow:inset 0 0 0 1px #e2e8f2}
+.row.sel{box-shadow:inset 0 0 0 1.5px #b6caf3}
+.row.failed.sel{box-shadow:inset 0 0 0 1.5px #efc3c6}
+
+.cell{position:relative;z-index:1;min-width:0}
+.name{display:flex;align-items:center;gap:8px}
+.indent{flex:0 0 auto;align-self:stretch;width:calc(var(--depth,0)*20px);
+  background-image:repeating-linear-gradient(90deg,#d9dee6 0 1px,transparent 1px 20px);background-position:10px 0}
+.twisty{flex:0 0 18px;width:18px;height:18px;border:0;background:none;padding:0;cursor:pointer;
+  color:#7b8492;display:grid;place-items:center;font-size:11px;transition:transform .12s ease}
+.twisty:hover{color:#2b3442}
+.row[data-kids="0"] .twisty{visibility:hidden}
+.row.collapsed .twisty{transform:rotate(-90deg)}
+.rj{font:12.5px/1 "Cascadia Mono",Consolas,monospace;color:#66707d;letter-spacing:.2px;flex:0 0 auto}
+.row.parent .rj{color:#2f3945;font-weight:600}
+.title{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#22282f}
+.row.parent .title{font-weight:600;color:#12161b}
+.row.child .title{color:#3b434d}
+.meta{font-size:12px;color:var(--faint);white-space:nowrap;flex:0 0 auto}
+.count{flex:0 0 auto;height:18px;padding:0 6px;border-radius:5px;background:#fff;border:1px solid #e3e7ed;color:#5c6572;
+  font-size:11.5px;display:inline-flex;align-items:center;font-variant-numeric:tabular-nums}
+.row.parent.collapsed .count{background:#e9f0fe;border-color:#d2dffb;color:#2456c4;font-weight:600}
+.row.failed .count{background:#fdeff0;border-color:#f3cdd0;color:#b0242c}
+
+.stage{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 实时写盘速度：挂在名称列最右，跟着任务走而不是跟着阶段走 */
+.name .speed{margin-left:auto;flex:0 0 auto;padding-left:8px;color:#4b8bf5;font-size:11.5px;
+  white-space:nowrap;font-variant-numeric:tabular-nums}
+.row.failed .stage{color:#b3272f}
+.time{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums;text-align:right}
+.state{display:flex;align-items:center;gap:7px;font-size:12.5px;white-space:nowrap}
+.state .dot{width:7px;height:7px;border-radius:50%;flex:0 0 7px;background:var(--idle)}
+.pct{text-align:right;font-size:12.5px;font-variant-numeric:tabular-nums;color:#7a828e}
+.row.running .pct{color:#1a55c0;font-weight:600}
+.row.failed .pct{color:#b86066}
+/* 缺 RJ：不算失败，用琥珀色小标记，避免和「需关注」的错误混在一起 */
+.state .sub{margin-left:2px;font-size:10.5px;line-height:15px;padding:0 4px;border-radius:5px;
+  color:#8a5d00;background:#fdf6e6;border:1px solid #f0e0bd}
+.pct.rj{color:#8a5d00;font-weight:600;font-size:12px}
+.rj-error{margin:10px 0 0;font-size:12px;color:#b0242c}
+/* 添加后还没识别到 RJ：名字后面给一个轻量入口 */
+.rj-add{flex:0 0 auto;height:20px;padding:0 7px;margin-left:2px;border-radius:5px;cursor:pointer;
+  border:1px solid #e7c98d;background:#fdf8ea;color:#8a5d00;font:11.5px/1 inherit}
+.rj-add:hover{background:#fbf1d8}
+/* 补 RJ 输入框里的候选下拉：默认展开，带作品名 */
+.rj-combo{flex:1;display:flex;flex-direction:column;gap:4px;min-width:0}
+.field.rj-field{align-items:flex-start}
+.field.rj-field>label{padding-top:8px}
+.rj-input-row{position:relative;display:flex;align-items:center}
+.rj-input-row input{flex:1;padding-right:32px}
+.rj-caret{position:absolute;right:1px;top:1px;bottom:1px;width:28px;border:0;cursor:pointer;
+  border-left:1px solid var(--line);border-radius:0 6px 6px 0;background:#fff;color:#7a838f;font-size:12px}
+.rj-caret:hover{background:#f7f8fa;color:#2b3442}
+.rj-menu{background:#fff;border:1px solid var(--line);border-radius:8px;padding:4px;
+  box-shadow:0 6px 18px rgba(16,24,40,.10);max-height:180px;overflow:auto}
+.rj-menu button{display:flex;align-items:baseline;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:6px;
+  background:none;text-align:left;cursor:pointer}
+.rj-menu button:hover,.rj-menu button.on{background:#f2f5fa}
+.rj-menu b{font:12px/1.4 "Cascadia Mono",Consolas,monospace;color:#2b3442;flex:0 0 auto}
+.rj-menu span{font-size:12px;color:#6b7480;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.act{display:flex;justify-content:flex-end}
+.act button{height:24px;padding:0 10px;border-radius:6px;border:1px solid var(--line);background:#fff;
+  font:12.5px/1 inherit;color:#39424e;cursor:pointer;white-space:nowrap}
+.act button:hover{background:#f1f5fc;border-color:#c5d3ea;color:#17469e}
+.act button.solid{background:#fff4f4;border-color:#f0c6c9;color:#b0242c}
+.act button.solid:hover{background:#fceaea}
+.act button.accent{background:#ebf2fe;border-color:#cfdffb;color:#1750bd}
+.act .ghosty{visibility:hidden}
+.row:hover .act .ghosty{visibility:visible}
+
+body.strip .row .fill{top:auto;bottom:0;left:14px;height:2px;border:0;border-radius:2px;
+  background:linear-gradient(90deg,rgba(47,111,235,.55),rgba(47,111,235,.9))}
+body.strip .row .edge{display:none}
+body.strip .row.skipped .fill{display:none}
+
+
+/* ---------- modal ---------- */
+.overlay{position:fixed;inset:0;background:rgba(16,24,40,.32);display:none;align-items:center;
+  justify-content:center;z-index:80;backdrop-filter:blur(1px)}
+.overlay.on{display:flex}
+/* 设置弹窗改为顶部对齐：切页时长高只往下扩，指针下的导航项不会被换掉 */
+.overlay:has(.mnav){align-items:flex-start;padding-top:6vh}
+.modal:has(.mnav){max-height:88vh}
+/* 内容长过弹窗时，底部渐隐提示还能滚 */
+.modal:has(.mnav) .mbody{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),transparent);
+  mask-image:linear-gradient(to bottom,#000 calc(100% - 18px),transparent)}
+.modal{background:#fff;border-radius:12px;box-shadow:0 24px 64px rgba(16,24,40,.30);
+  width:680px;max-height:80vh;display:flex;flex-direction:column;overflow:hidden}
+.modal.sm{width:440px}
+.modal.md{width:560px}
+.modal-head{display:flex;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
+.modal-head h3{margin:0;font-size:14px;font-weight:600}
+.modal-head .x{margin-left:auto;width:26px;height:26px;border:1px solid transparent;border-radius:6px;
+  background:none;color:#7b8492;font-size:16px;line-height:1;cursor:pointer}
+.modal-head .x:hover{background:#f2f4f7;color:#2b3442}
+.modal-main{flex:1;display:flex;min-height:0}
+.mnav{width:160px;flex:0 0 160px;background:#fafbfc;border-right:1px solid var(--line);padding:8px}
+.mnav button{display:block;width:100%;text-align:left;height:32px;padding:0 10px;border:0;background:none;
+  border-radius:6px;font:13px/32px inherit;color:#5a6472;cursor:pointer}
+.mnav button:hover{background:#f1f4f8;color:#1f2937}
+.mnav button.on{background:#eaf1fe;color:#1750bd;font-weight:600}
+.mbody{flex:1;overflow:auto;padding:16px 18px 22px;min-width:0}
+.modal-foot{display:flex;align-items:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line);background:#fcfcfd}
+.modal-foot .grow{flex:1}
+.btn.sm{height:28px;padding:0 10px;font-size:12.5px}
+.field{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.field>label{width:92px;flex:0 0 92px;font-size:12.5px;color:#5a6472}
+.field input[type=text],.field input[type=number],.field select{flex:1;height:30px;border:1px solid var(--line);
+  border-radius:6px;padding:0 9px;font:12.5px/1 inherit;color:var(--text);background:#fff;min-width:0}
+.field input:focus,.field select:focus{outline:none;border-color:#9dbcf5;box-shadow:0 0 0 3px #e8f0fe}
+.field .btn{height:30px;flex:0 0 auto}
+.chk{display:flex;align-items:center;gap:8px;margin:0 0 10px 138px;font-size:12.5px;color:#3d4650}
+.pg-title{font-size:13px;font-weight:600;margin:0 0 4px}
+.pg-desc{font-size:12px;color:#7d8691;margin:0 0 14px;line-height:1.6}
+.preview{border:1px solid var(--line);background:#fafbfc;border-radius:7px;padding:9px 11px;
+  font:12px/1.6 "Cascadia Mono",Consolas,monospace;color:#4a535f;margin:2px 0 14px 138px;word-break:break-all}
+.rule-table{width:100%;border:1px solid var(--line);border-radius:7px;overflow:hidden;margin-bottom:8px}
+.rule-table div{display:flex;align-items:center;height:30px;padding:0 10px;font-size:12.5px;color:#7d8691;
+  border-bottom:1px solid var(--line-soft)}
+.rule-table div:first-child{background:#fafbfc;color:#68717d;font-weight:600;font-size:12px;height:28px}
+.rule-table div:last-child{border-bottom:0}
+.ptable{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:12.5px}
+.ptable th{text-align:left;font-weight:600;font-size:12px;color:#68717d;background:#fafbfc;
+  padding:7px 10px;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2;
+  box-shadow:0 1px 0 var(--line)}
+.ptable th.sortable{cursor:pointer;user-select:none;white-space:nowrap}
+.ptable th.sortable:hover{color:#1f4fbf}
+/* 表格贴满弹窗宽度：横向留白放在单元格里，表头分隔线从边到边 */
+.ptable th:first-child,.ptable td:first-child{padding-left:14px}
+.ptable th:last-child,.ptable td:last-child{padding-right:14px}
+.pw-editor{border:1px solid var(--line);background:#fafbfc;border-radius:9px;
+  padding:12px 14px 2px;margin:12px 14px}
+.pw-editor>b{display:block;font-size:12.5px;color:#3d4650;margin:0 0 10px}
+.pw-editor .field{margin-bottom:8px}
+.pw-editor .field>label{width:60px;flex:0 0 60px}
+.pe-actions{display:flex;justify-content:flex-end;gap:8px;padding:2px 0 10px}
+.ptable td{padding:8px 10px;border-bottom:1px solid var(--line-soft);color:#3d4650;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.ptable td.mono{font-family:"Cascadia Mono",Consolas,monospace;letter-spacing:1px}
+.ptable tr.dim td{color:#8a929e}
+.sw{width:26px;height:15px;border-radius:8px;background:#dde2e9;display:inline-block;position:relative;transition:.15s}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:#fff;transition:.15s}
+.sw.on{background:#2f6feb}
+textarea.lines{width:100%;box-sizing:border-box;border:1px solid #d6dbe3;border-radius:8px;
+  padding:10px 11px;font:12.5px/1.75 "Cascadia Mono",Consolas,monospace;color:var(--text);resize:vertical;
+  background:#fff;outline:none}
+textarea.lines:focus{border-color:#9dbcf7;box-shadow:0 0 0 3px rgba(47,111,235,.13)}
+.tmp-meta{display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px;color:var(--muted)}
+.tmp-meta code{font:12px/1 "Cascadia Mono",Consolas,monospace;color:#3d4653}
+.btn[disabled]{opacity:.45;cursor:default}
+.db-bar{display:flex;align-items:center;gap:10px;margin:12px 14px 10px}
+.db-bar .search{flex:1;height:28px;border:1px solid #dfe3ea;border-radius:7px;padding:0 9px;
+  font:12.5px inherit;outline:none;color:var(--text)}
+.db-bar .search:focus{border-color:#9dbcf7;box-shadow:0 0 0 3px rgba(47,111,235,.13)}
+.db-count{font-size:12px;color:#8b939f;flex:0 0 auto}
+.ptable tbody tr{cursor:default}
+.ptable tbody tr.sel{background:#eef4fe}
+.ptable tbody tr.sel td{color:#17335c}
+.db-note{padding:0 14px;margin:10px 0 0;font-size:11.5px;color:#8a929e;line-height:1.5}
+.pw-body{scrollbar-gutter:stable}
+.pwsplit{display:inline-flex;align-items:stretch;height:36px;border:1px solid #dce1e8;border-radius:7px;
+  overflow:hidden;background:#f1f3f6;flex:0 0 auto}
+.pw-half{position:relative;display:inline-flex;align-items:center;justify-content:center;border:0;margin:0;
+  font-family:inherit;font-size:13px;font-weight:500;color:#2a3240;background:#f1f3f6;cursor:pointer;
+  transition:background .12s}
+.pw-half.tmp{margin-right:-14px;z-index:2;padding:0 23px 0 12px}
+.pw-half.tmp .pw-bg{position:absolute;inset:0;background:#f1f3f6;z-index:0;
+  clip-path:polygon(0 0,100% 0,calc(100% - 14px) 100%,0 100%);transition:background .12s}
+.pw-half.tmp:hover .pw-bg{background:#e7ebf1}
+.pw-half .pw-txt{position:relative;z-index:1;display:inline-flex;align-items:center;gap:5px}
+.pw-half .pw-seam{position:absolute;z-index:2;top:0;bottom:0;right:6.5px;width:1px;
+  background:rgba(24,39,75,.17);transform:rotate(22.5deg)}
+.pw-half.db{padding:0 13px 0 23px;background:#f1f3f6;color:#2a3240}
+.pw-half.db:hover{background:#e7ebf1}
+.pw-half.tmp .badge{background:#fff;color:#4a5260;box-shadow:inset 0 0 0 1px #dfe3ea}
+.badge{display:inline-block;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#fdf1d8;
+  color:#84560a;font:11px/16px inherit;text-align:center;margin-left:3px}
+.tabs2{display:flex;gap:2px;border-bottom:1px solid var(--line);padding:0 12px}
+.tabs2 button{height:34px;padding:0 12px;border:0;background:none;font:13px/34px inherit;color:#5a6472;
+  cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs2 button.on{color:#1750bd;font-weight:600;border-bottom-color:#2f6feb}
+.warn-line{display:flex;gap:8px;align-items:center;padding:8px 12px;border-top:1px solid var(--line);
+  background:#fffdf7;font-size:12px;color:#8a5d00}
+.pkg{font-size:13px;font-weight:600;margin-bottom:4px}
+.pkg span{font:12.5px/1 "Cascadia Mono",Consolas,monospace;color:#66707d;font-weight:400}
+
+/* ---------- add menu ---------- */
+.menu-wrap{position:relative}
+.menu{position:absolute;top:38px;right:0;min-width:196px;background:#fff;border:1px solid var(--line);
+  border-radius:9px;box-shadow:0 12px 32px rgba(16,24,40,.14);padding:5px;display:none;z-index:60}
+.menu.on{display:block}
+.menu button{display:block;width:100%;text-align:left;height:30px;padding:0 9px;border:0;border-radius:6px;
+  background:none;font:13px/30px inherit;color:#2b3442;cursor:pointer}
+.menu button:hover{background:#f2f5fa}
+.menu-note{padding:7px 9px 3px;font-size:11.5px;color:#8a929e;border-top:1px solid var(--line-soft);margin-top:5px}
+/* 打开输出目录 / 打开回收站：一个按钮位 + 右侧下拉 */
+.btnsplit{display:flex}
+.btnsplit .btn.left{border-top-right-radius:0;border-bottom-right-radius:0;padding-right:11px}
+.btnsplit .btn.right{border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid #e3e7ee;
+  padding:0 6px;min-width:26px;justify-content:center;color:#7a838f}
+.btnsplit .btn.right:hover{color:#2b3442}
+.btnsplit .menu{left:0;right:auto}
+/* 透明桥接区：箭头到菜单之间那几像素也算菜单的命中范围，指针不会“掉出去” */
+.btnsplit .menu::before{content:"";position:absolute;left:0;right:0;top:-9px;height:9px}
+.btnsplit .menu-note{max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.icon-btn{width:32px;height:32px;border:1px solid var(--line);border-radius:7px;background:#fff;
+  color:#5a6472;display:grid;place-items:center;cursor:pointer;padding:0}
+.icon-btn:hover{background:#f6f8fa;color:#1f2937;border-color:#d3d8e0}
+
+/* ---------- drawer ---------- */
+.drawer{
+  position:absolute;top:106px;right:12px;bottom:34px;width:384px;background:var(--panel);
+  border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 28px rgba(16,24,40,.12);
+  display:flex;flex-direction:column;overflow:hidden;z-index:30;
+  clip-path:inset(0 0 0 100%);opacity:0;pointer-events:none;
+  transition:clip-path .2s cubic-bezier(.2,.7,.3,1),opacity .14s linear;
+}
+body.open .drawer{clip-path:inset(0 0 0 0);opacity:1;pointer-events:auto}
+.queue{transition:margin-right .18s cubic-bezier(.2,.7,.3,1)}
+body.open .queue{margin-right:408px}
+.dr-head{display:flex;align-items:flex-start;gap:10px;padding:14px 14px 12px;border-bottom:1px solid var(--line)}
+.dr-rj{font:12.5px/1.4 "Cascadia Mono",Consolas,monospace;color:#66707d;letter-spacing:.2px}
+.dr-title{font-size:14px;font-weight:600;margin-top:2px;line-height:1.35;color:#12161b}
+.dr-close{margin-left:auto;width:26px;height:26px;border:1px solid transparent;border-radius:6px;background:none;
+  color:#7b8492;font-size:16px;line-height:1;cursor:pointer;flex:0 0 auto}
+.dr-close:hover{background:#f2f4f7;color:#2b3442}
+.dr-body{flex:1;overflow:auto;padding:14px}
+.dr-status{display:flex;align-items:center;gap:10px;margin-bottom:15px}
+.pill{height:22px;padding:0 9px;border-radius:6px;display:inline-flex;align-items:center;gap:6px;
+  font-size:12.5px;font-weight:600}
+.pill i{width:6px;height:6px;border-radius:50%;display:block}
+.dr-meta{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.dr-par{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dr-par .tag{height:21px;padding:0 8px;border-radius:5px;display:inline-flex;align-items:center;
+  font-size:11.5px;font-weight:600;background:#eef1f5;color:#4a535f}
+.dr-par .tag.par{background:#e6f4ea;color:#1f7a3d}
+.dr-sec{margin-bottom:16px}
+.dr-sec h5{margin:0 0 7px;font-size:11.5px;font-weight:600;letter-spacing:.5px;color:#8a929e}
+.dr-path{font:12px/1.6 "Cascadia Mono",Consolas,monospace;color:#4a535f;background:#f7f8fa;
+  border:1px solid #eceff3;border-radius:7px;padding:7px 9px;word-break:break-all}
+.steps{list-style:none;margin:0;padding:0}
+.steps li{display:flex;align-items:center;gap:9px;height:27px;font-size:12.5px;color:#7d8691}
+.steps li .ic{width:14px;height:14px;border-radius:50%;border:1.5px solid #d7dce4;display:grid;place-items:center;
+  font-size:9px;color:#fff;flex:0 0 14px;background:#fff}
+.steps li.done{color:#3d4650}
+.steps li.done .ic{background:#1a7f37;border-color:#1a7f37}
+.steps li.cur{color:#1750bd;font-weight:600}
+.steps li.cur .ic{background:#2f6feb;border-color:#2f6feb;box-shadow:0 0 0 3px #e5eefd}
+.steps li.bad{color:#b0242c;font-weight:600}
+.steps li.bad .ic{background:#cf222e;border-color:#cf222e}
+.steps li.warn{color:#8a5d00;font-weight:600}
+.steps li.warn .ic{background:#c79b2e;border-color:#c79b2e}
+.steps li em{margin-left:auto;font-style:normal;font-size:11.5px;color:#8a929e;font-variant-numeric:tabular-nums}
+.dr-err{border:1px solid #f3cdd0;background:#fdf4f4;border-radius:8px;padding:9px 11px}
+.dr-err b{display:block;font-size:12.5px;color:#a82129;margin-bottom:3px}
+.dr-err p{margin:0;font-size:12px;line-height:1.6;color:#8e5257}
+.h5note{margin-left:7px;font-weight:400;letter-spacing:0;color:#7b8492;font-variant-numeric:tabular-nums}
+.dr-empty{font-size:12px;color:#6b7480;padding:2px 0}
+
+.ops{list-style:none;margin:0;padding:0}
+.ops li{display:flex;gap:8px;align-items:baseline;height:24px;font-size:12px;color:#5a6472}
+.ops li b{flex:0 0 74px;font-weight:500;color:#39424e}
+.ops li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-family:"Cascadia Mono",Consolas,monospace;font-size:11.5px;color:#6d7683}
+.ops li.warn b,.ops li.warn span{color:#8a5d00}
+
+.tree{list-style:none;margin:0;padding:5px 0;max-height:260px;overflow:auto;
+  border:1px solid #eceff3;border-radius:7px;background:#fcfcfd}
+.tree li{display:flex;align-items:center;gap:8px;height:22px;padding-right:9px;font-size:12px;color:#4a535f}
+.tree li .tn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tree li.dir .tn{font-weight:600;color:#2b3442}
+.tree li .ts{flex:0 0 auto;font-size:11px;color:#78828f;font-variant-numeric:tabular-nums}
+.tree li .lock{margin-left:5px;font-style:normal;font-size:10px}
+.more{margin-top:7px;border:1px solid var(--line);background:#fff;border-radius:6px;height:26px;
+  padding:0 10px;font-size:12px;color:#4a535f;cursor:pointer}
+.more:hover{background:#f7f8fa}
+
+.dr-pw{display:flex;align-items:center;gap:9px;font-size:12px;color:#5a6472}
+.dr-pw code{font:12px/1 "Cascadia Mono",Consolas,monospace;background:#f7f8fa;border:1px solid #eceff3;
+  border-radius:6px;padding:6px 8px;color:#2b3442;max-width:100%;overflow-wrap:anywhere}
+.dr-foot{display:flex;gap:8px;padding:12px 14px;border-top:1px solid var(--line);background:#fcfcfd}
+.dr-foot .btn{height:30px}
+.dr-foot .grow{flex:1}
+
+/* ---------- footer ---------- */
+.foot{height:34px;flex:0 0 34px;display:flex;align-items:center;gap:14px;padding:0 16px;
+  font-size:12px;color:var(--faint);background:var(--panel);border-top:1px solid var(--line)}
+.foot .bar{width:160px;height:4px;border-radius:2px;background:#eceef2;overflow:hidden;flex:0 0 auto}
+.foot .bar i{display:block;height:100%;background:linear-gradient(90deg,#4b8bf5,#2f6feb)}
+.foot .cur{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.foot .right{margin-left:auto;display:flex;gap:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+
+.linkbtn{border:0;background:none;color:#2f6feb;font:inherit;padding:0 2px;cursor:pointer}
+
+.tester{border:1px solid var(--line);border-radius:7px;padding:10px 12px 4px;background:#fcfcfd;margin-top:12px}
+.tester .field{margin-bottom:8px}
+
+.hintbar{flex:0 0 30px;height:30px;display:flex;align-items:center;gap:8px;padding:0 18px;border-top:1px solid var(--line-soft);background:#fafbfc;font-size:12px;color:#5f6874;overflow:hidden}
+.hintbar i{width:14px;height:14px;border-radius:50%;background:#e6eaf0;color:#5f6874;font-style:normal;font-size:10px;display:grid;place-items:center;flex:0 0 auto}
+.hintbar span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.setcheck{margin:0 16px 10px;padding:10px 12px;border:1px solid #e7c98d;border-radius:8px;
+  background:#fdf8ea;color:#6b4e12;font-size:12.5px;line-height:1.6}
+.setcheck.err{border-color:#f0c2c5;background:#fdf4f4;color:#8e3a40}
+.setcheck b{display:block;margin-bottom:4px;font-size:12.5px}
+.setcheck ul{margin:0;padding-left:18px}
+.setcheck .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:9px}
+.field[data-hint]:hover label,.chk[data-hint]:hover{color:#1f4fbf}
+
+/* ---- 设置：脚本化控件（第五步） ---- */
+.field>label{width:128px;flex:0 0 128px}
+.chk.tight{margin-left:0}
+.rules{border:1px solid var(--line);border-radius:7px;overflow:hidden;margin:0 0 8px}
+.rules-head,.rule{display:grid;grid-template-columns:54px 1fr 1fr 32px;align-items:center;gap:8px;padding:0 10px}
+.rules-head{height:28px;background:#fafbfc;border-bottom:1px solid var(--line-soft);
+  font-size:12px;font-weight:600;color:#68717d}
+.rule{height:34px;border-bottom:1px solid var(--line-soft)}
+.rule:last-child{border-bottom:0}
+.rule input[type=text]{height:26px;border:1px solid transparent;border-radius:5px;padding:0 7px;
+  font:12.5px/1 inherit;color:var(--text);background:transparent;min-width:0}
+.rule input[type=text]:hover{background:#f5f7fa}
+.rule input[type=text]:focus{outline:none;background:#fff;border-color:#9dbcf5;box-shadow:0 0 0 3px #e8f0fe}
+.rule input.mono{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px}
+.rowx{width:24px;height:24px;border:0;border-radius:5px;background:none;color:#9aa3ae;
+  font:15px/1 inherit;cursor:pointer}
+.rowx:hover{background:#fdecec;color:#c0392f}
+.rules-empty{height:52px;display:grid;place-items:center;font-size:12px;color:#6b7480}
+.ta{flex:1;border:1px solid var(--line);border-radius:6px;padding:7px 9px;resize:vertical;
+  font:12px/1.6 "Cascadia Mono",Consolas,monospace;color:var(--text)}
+.ta:focus{outline:none;border-color:#9dbcf5;box-shadow:0 0 0 3px #e8f0fe}
+.test-ok{font-size:12.5px;color:#1a7f37;font-weight:600}
+.test-no{font-size:12.5px;color:#8a929e}
+.pg-title span{font-weight:400}
+
+.preview-inline{flex:1;min-width:0;border:1px solid var(--line);background:#fafbfc;border-radius:6px;
+  padding:5px 9px;font:12px/1.5 "Cascadia Mono",Consolas,monospace;color:#4a535f;word-break:break-all}
+
+/* 数值框里的单位后缀（对齐 Qt 的 spinbox suffix） */
+.numwrap{flex:1;position:relative;display:block}
+.numwrap input{width:100%;padding-right:34px}
+.numwrap .suffix{position:absolute;right:11px;top:50%;transform:translateY(-50%);
+  color:#7b8494;font:12.5px/1 "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;pointer-events:none}
+
+/* 拖拽遮罩：只是给手一个落脚点，路径由外壳接 */
+.dragveil{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;
+  background:rgba(239,241,244,.72);backdrop-filter:blur(2px);pointer-events:none}
+.dragveil-box{display:flex;flex-direction:column;gap:6px;align-items:center;padding:26px 34px;
+  border:2px dashed #9db8ea;border-radius:14px;background:#fff;color:#2a3240;
+  box-shadow:0 10px 30px rgba(20,30,50,.08)}
+.dragveil-box b{font-size:15px}
+.dragveil-box span{font-size:12.5px;color:#6b7480}
+
+/* ---------- 清空 / 删除（列表是会话级的） ---------- */
+.chip.clear{margin-left:auto;color:var(--muted)}
+.chip.clear:hover:not(:disabled){background:#f2f4f7;color:var(--text)}
+.chip.clear:disabled{opacity:.4;cursor:default}
+.chip.clear.armed{background:#fdecec;border-color:#f2c4c7;color:#b0242c;font-weight:600}
+.out{margin-left:16px}
+.act .rowdel{width:20px;height:20px;margin-left:4px;padding:0;border:0;border-radius:4px;background:none;
+  color:#a3abb6;font:15px/1 inherit;cursor:pointer;visibility:hidden}
+.row:hover .act .rowdel,.row.sel .act .rowdel{visibility:visible}
+.act .rowdel:hover{background:#fdecec;color:#b0242c}
+.btn.danger{color:#b0242c;border-color:#f0c6c9;background:#fff}
+.btn.danger:hover{background:#fdecec}
+
+/* 失败提示：设置校验/重试/删除等写操作的结果不能只在 console 里 */
+.toast{position:fixed;left:50%;bottom:70px;transform:translateX(-50%);z-index:80;display:flex;
+  align-items:center;gap:10px;max-width:min(720px,calc(100vw - 48px));padding:9px 12px 9px 14px;
+  border:1px solid #f0c6c9;border-radius:8px;background:#fff6f6;color:#8f1d24;
+  box-shadow:0 8px 24px rgba(40,20,25,.12);font-size:12.5px;line-height:1.5}
+.toast span{word-break:break-word}
+.toast button{border:0;background:none;color:#b45a60;font:16px/1 inherit;cursor:pointer;padding:2px 4px}
+.toast button:hover{color:#8f1d24}
+
+/* 批次完成摘要：v1 有批次弹窗，Web 用常驻条替代，避免打断操作 */
+.batchbar{position:fixed;right:20px;bottom:70px;z-index:75;display:flex;align-items:center;gap:10px;
+  max-width:min(680px,calc(100vw - 40px));padding:9px 12px 9px 14px;border:1px solid #cfe3d4;
+  border-radius:8px;background:#f2faf4;color:#1a6b32;box-shadow:0 8px 24px rgba(20,50,30,.10);
+  font-size:12.5px;line-height:1.5}
+.batchbar button{border:0;background:none;color:#4f8b60;font:16px/1 inherit;cursor:pointer;padding:2px 4px}
+.batchbar button:hover{color:#1a6b32}
+
+/* ---- 设置：关于（只读信息页） ---- */
+.about-hero{display:flex;align-items:flex-start;gap:12px;margin:0 0 13px}
+.about-mark{width:42px;height:42px;flex:0 0 42px;border-radius:10px;background:#12161b;color:#fff;
+  display:grid;place-items:center;font:600 14px/1 "Segoe UI",sans-serif;letter-spacing:.3px}
+.about-id{min-width:0;padding-top:1px}
+.about-name{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.about-name b{font-size:15px;font-weight:600;letter-spacing:.1px}
+.about-ver{font:11.5px/1 "Cascadia Mono",Consolas,monospace;color:#5a6472;background:#f5f7fa;
+  border:1px solid var(--line);border-radius:5px;padding:3px 6px;white-space:nowrap}
+.about-sub{font-size:12px;color:#7d8691;margin-top:4px}
+.about-desc{font-size:12.5px;color:#4a535f;line-height:1.75;margin:0}
+.about-sec{border-top:1px solid var(--line-soft);margin-top:15px;padding-top:13px}
+.about-sec h4{font-size:11.5px;font-weight:600;letter-spacing:.5px;color:#8a929e;margin:0 0 6px}
+.about-row{display:flex;align-items:flex-start;gap:12px;padding:5px 0}
+.about-k{width:84px;flex:0 0 84px;font-size:12px;color:#7d8691;padding-top:2px;white-space:nowrap}
+.about-v{flex:1;min-width:0;font:12px/1.55 "Cascadia Mono",Consolas,monospace;color:#3d4650;
+  word-break:break-all}
+.about-v.none{font-family:inherit;color:#8a929e;padding-top:1px}
+.about-detail{color:#8a929e}
+.about-acts{display:flex;gap:4px;flex:0 0 auto;padding-top:1px}
+.about-acts:empty{display:none}
+.about-acts button{height:24px;padding:0 7px;border:1px solid var(--line);border-radius:5px;
+  background:#fff;color:#5a6472;font:11.5px/1 inherit;cursor:pointer}
+.about-acts button:hover{background:#f6f8fa;border-color:#d3d8e0;color:#1f2937}
+.about-note{font-size:12px;color:#8a929e;line-height:1.6;margin:4px 0 0}
+.about-link{display:inline-block;margin-top:6px;color:#2f6feb;font-size:12.5px;
+  text-decoration:none}
+.about-link:hover{text-decoration:underline}
+.about-thanks{list-style:none;margin:0;padding:0;font-size:12.5px;color:#5a6472;line-height:1.75}
+.about-thanks li{position:relative;padding-left:11px}
+.about-thanks li::before{content:"";position:absolute;left:0;top:.72em;width:3px;height:3px;
+  border-radius:50%;background:#b9c0ca}
+.about-thanks b{font-weight:600;color:#3d4650}
+
+.diag{margin:0;max-height:62vh;overflow:auto;white-space:pre-wrap;word-break:break-word;
+  font:12px/1.55 "Cascadia Mono",Consolas,monospace;color:#3b4452;background:#fafbfc;
+  border:1px solid var(--line);border-radius:6px;padding:10px 12px}
