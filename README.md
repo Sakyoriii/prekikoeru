@@ -1,6 +1,6 @@
 # prekikoeru
 
-**把压缩包变成 音声库里命名规整、封面齐全的作品文件夹。**
+**把压缩包变成音声库里命名规整、封面齐全的作品文件夹。**
 
 ![Version](https://img.shields.io/badge/version-2.1.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6)
@@ -12,8 +12,6 @@
 面向 Windows 的本地压缩包整理流水线：把从论坛、网盘、群聊收来的——被改过后缀、被分卷、套娃、隐写、加了密码、文件名还全是 Shift-JIS 乱码——压缩包，自动完成 **识别 → 解压 → 修乱码 → 去套娃 → 过滤 → 补 RJ 号 → DLsite 元数据改名**，直接产出可以交给 Kikoeru 入库的目录。
 
 ![prekikoeru 主界面：任务树 + 右侧详情抽屉](docs/images/main-window.png)
-
-> 文中截图均用内置演示数据拍摄（合成压缩包），不含真实路径与作品名。
 
 ![任务从排队到完成：进度、实时写盘速度与状态迁移](docs/images/demo-workflow.gif)
 
@@ -120,9 +118,14 @@ flowchart LR
 | 磁盘空间 | 目标盘留足空间，处理大包建议预留 1.5 倍以上 |
 | 源码运行额外依赖 | Python 3.9+、Node.js 20+（用于构建前端） |
 
-> 当前仓库提供 **onedir 免安装打包脚本 + 安装器源码**，还没有现成的 Releases 安装包；下面两种方式都能跑起来。
+### 方式一：下载安装包或便携版（推荐）
 
-### 方式一：从源码运行
+从 [Releases](https://github.com/Sakyoriii/prekikoeru/releases) 下载对应产物即可直接使用：
+
+* **安装版（`prekikoeru-V2.1.0-win64-setup.exe`）**：双击选择安装目录（默认 `%LOCALAPPDATA%\Programs\prekikoeru`，避免 `Program Files` 写权限问题），可选创建桌面快捷方式；卸载时按安装清单清理程序文件，并支持选择保留或一并删除 `data/`（配置、密码库与去重记录）。
+* **便携版（`prekikoeru-V2.1.0-win64-portable.zip`）**：解压得到 `prekikoeru\` 文件夹，直接运行其中的 `prekikoeru.exe`（数据默认存放在同级 `data/`，不写注册表；移动或备份时请保留整个文件夹）。
+
+### 方式二：从源码运行（可选）
 
 ```powershell
 git clone https://github.com/Sakyoriii/prekikoeru.git
@@ -145,12 +148,12 @@ cd ..
 * 若提示找不到前端产物，可用 `--ui web\dist\index.html` 显式指定。
 * 默认端口 `8765`；被占用时加 `--port 8766`，或加 `--free-port` 自动换一个。
 
-### 方式二：本地打包（PyInstaller）
+### 方式三：本地打包（可选）
 
-仓库提供 `packaging/build_web.ps1` 与 `packaging/prekikoeru-web.spec`，可构建免安装目录版（onedir），产物位于 `dist/prekikoeru/prekikoeru.exe`（默认数据目录为同级 `data/`）。
+仓库提供 `packaging/build_web.ps1`（构建 PyInstaller onedir 目录版 `dist/prekikoeru/`）与 `packaging/build_installer.ps1`（生成 `dist/release/` 下的 `setup.exe`、`portable.zip` 与 `SHA256SUMS.txt`）。
 
-* 分发或移动时**必须保留整个 `dist/prekikoeru/` 文件夹**，单独拷出 `.exe` 会因缺少依赖静默退出。
-* 需要随包携带 7-Zip 时，把 `7z.exe` / `7z.dll` 放到产物目录的 `tools\7z\`（运行时优先使用它）。
+* 分发或移动目录版时**必须保留整个 `prekikoeru/` 文件夹**，单独拷出 `.exe` 会因缺少依赖静默退出。
+* 需要随包携带 7-Zip 时，把 `7z.exe` / `7z.dll` 放到目录的 `tools\7z\`（运行时优先使用它）。
 
 ### 上手流程
 
@@ -216,7 +219,7 @@ prekikoeru cache-clear
 | --- | --- | --- |
 | `PK-0001` | 已处理过（去重命中） | 需强制重跑时加 `--force` 或在界面重试 |
 | `PK-0002` | 用户跳过 / 删除 | 无需处理 |
-| `PK-0003` | 上次中断的任务被丢弃 | 需要时重新拖入并恢复 |
+| `PK-0003` | 上次退出时任务尚未完成（中断） | 点击行内「恢复」按钮或执行 `prekikoeru resume` 继续处理，也可直接删除 |
 | `PK-1001` / `PK-1002` | 未找到 7z 或版本不支持 | 安装 7-Zip 24.x，或在设置中指定路径 |
 | `PK-1101` | 压缩包损坏 / CRC 校验失败 | 优先重新下载原包 |
 | `PK-1102` | 缺少密码或密码错误 | 在临时密码或密码库补充后重跑 |
@@ -239,7 +242,7 @@ prekikoeru cache-clear
 * 写入：`POST /api/tasks`、`/api/tasks/{id}/password|retry|rename|rj|skip|cancel`、`/api/session/start|pause|resume`、`PUT /api/settings`
 * 实时：`GET /api/events`（SSE，支持 `Last-Event-ID` 续传）
 
-端点的完整字段说明在源码 `src/prekikoeru/engine/api.py`（含中文注释）与 `web/src/api.ts` 里。
+完整字段见 [`docs/ENGINE-API.md`](docs/ENGINE-API.md)。
 
 </details>
 
@@ -306,9 +309,10 @@ npm run build
 ```
 
 * 真实 7z / 并发矩阵 / UI 冒烟脚本：`scripts/real_7z_matrix.py`、`scripts/v21_real_matrix.py`、`scripts/v21_ui_smoke.py`。
-* 打包：`packaging/build_web.ps1` + `packaging/prekikoeru-web.spec`（PyInstaller onedir）。
+* 打包：`packaging/build_web.ps1`（PyInstaller onedir）+ `packaging/build_installer.ps1`（安装器与便携包）。
 * CI：`.github/workflows/ci.yml` —— push / PR 时跑 `pytest` + `tsc` + `vite build`。
 * 发版：推 `vX.Y.Z` 标签触发 `.github/workflows/release.yml`，自动构建并上传 `setup.exe` / `portable.zip` / `SHA256SUMS.txt` 到 Release。
+
 </details>
 
 <details>
@@ -316,14 +320,15 @@ npm run build
 
 | 路径 | 内容 |
 | --- | --- |
-| `src/prekikoeru/app/` | 流水线、任务管理、调度、诊断（业务层） |
-| `src/prekikoeru/infra/` | 7-Zip 适配、分卷识别、DLsite 元数据、SQLite 状态库 |
+| `src/prekikoeru/core/` | 纯领域层：配置、分卷与改名分卷识别、乱码修复、密码候选、前后置过滤、路径原子占用 |
+| `src/prekikoeru/app/` | 流水线、任务管理、调度、诊断（业务编排层） |
+| `src/prekikoeru/infra/` | 7-Zip 适配、写盘速度采样、DLsite 元数据、SQLite 状态库 |
 | `src/prekikoeru/engine/` | 本机 HTTP + SSE 引擎与 DTO 序列化 |
 | `src/prekikoeru/ui_web/` | pywebview 桌面外壳入口 |
 | `src/prekikoeru/cli.py` | 命令行入口（与界面共用业务层） |
 | `web/` | React 19 + Vite 前端（单文件构建） |
-| `packaging/` | PyInstaller spec / 构建脚本 / 安装器源码 |
-| `docs/images/` | README 截图（界面预览） |
+| `packaging/` | PyInstaller spec / 构建脚本 / 安装与卸载器源码 |
+| `docs/` | 架构、引擎 API、排障、升级记录与界面预览图 |
 | `tests/` | pytest 全量测试（含真实 7z 冒烟） |
 
 </details>
@@ -334,4 +339,4 @@ npm run build
 
 感谢 **DLsite Rename** 提供的命名与元数据整理思路、**Kikoeru** 提供的本地音声库生态参考，以及 **7-Zip、pywebview、FastAPI、React、Vite** 等开源项目。
 
-本项目采用 **MIT License**（`pyproject.toml` 已声明；仓库根目录的 `LICENSE` 文件待补充）。仅供个人合法备份与本地媒体库整理使用，与 DLsite、Kikoeru 官方无任何关联。
+本项目采用 [MIT License](LICENSE) 发布。仅供个人合法备份与本地媒体库整理使用，与 DLsite、Kikoeru 官方无任何关联。

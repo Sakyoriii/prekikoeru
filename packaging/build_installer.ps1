@@ -46,24 +46,28 @@ if (-not $SkipUninstaller) {
     Write-Host "uninstall.exe -> $uninst"
 }
 
-# 2) payload.zip / portable.zip：只放程序文件，排除 data 与文档
+# 2) payload.zip（内嵌进 setup.exe，含 uninstall.exe）与 portable.zip（顶层带 prekikoeru/ 目录，排除 uninstall.exe）
 if (Test-Path $payload) { Remove-Item $payload -Force }
 & $Python -c @"
 import zipfile
 from pathlib import Path
 src = Path(r'$dist')
-def pack(out_path, compresslevel):
+def pack(out_path, compresslevel, prefix='', exclude=()):
     n = 0
+    skip = {x.lower() for x in exclude}
     with zipfile.ZipFile(out_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=compresslevel) as z:
         for p in sorted(src.rglob('*')):
             rel = p.relative_to(src)
             if p.is_dir() or rel.parts[:1] == ('data',) or p.suffix.lower() == '.md':
                 continue
-            z.write(p, rel.as_posix()); n += 1
+            if rel.as_posix().lower() in skip:
+                continue
+            arcname = f'{prefix}/{rel.as_posix()}' if prefix else rel.as_posix()
+            z.write(p, arcname); n += 1
     return n, out_path.stat().st_size
-n, size = pack(Path(r'$payload'), 6)
+n, size = pack(Path(r'$payload'), 6, exclude=('.install-manifest.txt',))
 print('payload', n, 'files', round(size / 1024 / 1024, 1), 'MB')
-n, size = pack(Path(r'$portablePath'), 5)
+n, size = pack(Path(r'$portablePath'), 5, prefix='prekikoeru', exclude=('uninstall.exe', '.install-manifest.txt'))
 print('portable', n, 'files', round(size / 1024 / 1024, 1), 'MB')
 "@
 if ($LASTEXITCODE -ne 0) { throw "payload/portable 生成失败" }

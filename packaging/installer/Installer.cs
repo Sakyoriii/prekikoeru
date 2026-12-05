@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -104,6 +106,7 @@ namespace PrekikoeruSetup
 
     internal static class Installer
     {
+        internal const string ManifestFileName = ".install-manifest.txt";
         internal static string LastError = "";
 
         internal static bool Install(string destination, bool createShortcuts, bool launch)
@@ -257,6 +260,7 @@ namespace PrekikoeruSetup
                 if (!root.EndsWith(Path.DirectorySeparatorChar.ToString()))
                     root += Path.DirectorySeparatorChar;
 
+                List<string> manifest = new List<string>();
                 using (ZipArchive archive = ZipFile.OpenRead(zipPath))
                 {
                     foreach (ZipArchiveEntry entry in archive.Entries)
@@ -277,8 +281,10 @@ namespace PrekikoeruSetup
                         if (!String.IsNullOrEmpty(parent))
                             Directory.CreateDirectory(parent);
                         entry.ExtractToFile(target, true);
+                        manifest.Add(target.Substring(root.Length));
                     }
                 }
+                File.WriteAllLines(Path.Combine(root, ManifestFileName), manifest.ToArray(), Encoding.UTF8);
             }
             finally
             {
@@ -409,7 +415,12 @@ namespace PrekikoeruSetup
                     if (Directory.Exists(_path.Text))
                         dialog.SelectedPath = _path.Text;
                     if (dialog.ShowDialog(this) == DialogResult.OK)
-                        _path.Text = dialog.SelectedPath;
+                    {
+                        string picked = dialog.SelectedPath;
+                        if (ShouldAppendAppSubfolder(picked))
+                            picked = Path.Combine(picked, Program.AppName);
+                        _path.Text = picked;
+                    }
                 }
             };
             Controls.Add(browse);
@@ -465,6 +476,30 @@ namespace PrekikoeruSetup
 
             AcceptButton = _install;
             CancelButton = cancel;
+        }
+
+        /// <summary>用户选择了盘符根目录或已含其它文件的父目录时，自动拼上 \prekikoeru 子目录。</summary>
+        private static bool ShouldAppendAppSubfolder(string dir)
+        {
+            try
+            {
+                if (String.IsNullOrEmpty(dir)) return false;
+                string full = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string leaf = Path.GetFileName(full);
+                if (String.Equals(leaf, Program.AppName, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                if (File.Exists(Path.Combine(full, "prekikoeru.exe")))
+                    return false;
+                if (String.IsNullOrEmpty(leaf))
+                    return true;
+                if (Directory.Exists(full) && Directory.GetFileSystemEntries(full).Length > 0)
+                    return true;
+                return false;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private void DoInstall(ProgressBar progress)

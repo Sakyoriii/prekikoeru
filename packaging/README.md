@@ -26,14 +26,14 @@ powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1
 
 它做三件事：
 
-1. 编译 `packaging\installer\Uninstaller.cs` → `dist\prekikoeru\uninstall.exe`（随程序一起分发）；
-2. 打 `dist\payload.zip`：**只含程序文件**，排除 `data\` 与 `.md`；
+1. 编译 `packaging\installer\Uninstaller.cs` → `dist\prekikoeru\uninstall.exe`（随安装版一起分发）；
+2. 打 `dist\payload.zip`（供 `setup.exe` 内嵌，含 `uninstall.exe`）与 `dist\release\prekikoeru-V<版本>-win64-portable.zip`（顶层包一层 `prekikoeru/` 目录，**排除 `uninstall.exe`** 与 `data\` / `.md`）；
 3. 用 `Installer.cs` + 内嵌 payload 编译 `dist\release\prekikoeru-V<版本>-win64-setup.exe`，并写 `SHA256SUMS.txt`。
 
 安装/卸载行为：
 
-- 安装：解包到选定目录 → 可选建桌面/开始菜单快捷方式 → 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\prekikoeru`（「应用和功能」里可见）。
-- 卸载：`<安装目录>\uninstall.exe`，会关掉正在运行的 `prekikoeru.exe`、删快捷方式与注册表项、删程序文件；弹窗询问**是否同时删除 `data\`**（配置/密码库/去重记录），默认保留。卸载器最后用一个延迟 cmd 删自己。
+- 安装：解包到选定目录（若浏览选择非空父目录会自动追加 `\prekikoeru`）并写入 `.install-manifest.txt` 清单 → 可选建桌面/开始菜单快捷方式 → 写 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\prekikoeru`（「应用和功能」里可见）。
+- 卸载：`<安装目录>\uninstall.exe`，会关掉正在运行的 `prekikoeru.exe`、删快捷方式与注册表项、**严格按 `.install-manifest.txt` 清单删程序文件与空子目录**（绝不误删同目录旁路文件）；弹窗询问**是否同时删除 `data\`**（配置/密码库/去重记录），默认保留。卸载器最后用一个延迟 cmd 删自己（并在目录完全为空时移除空目录）。
 - 静默：`setup.exe /S /DIR=<目录> /NOSHORTCUTS /NORUN`；`uninstall.exe /quiet [/deletedata] /dir=<目录>`。
 - 若安装器发现当前进程对默认目录没有写权限（例如从沙箱/受控终端启动），会自动通过资源管理器重新拉起自己（`/RELAUNCHED` 防循环）；仍然失败才报错。
 
