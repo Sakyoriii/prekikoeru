@@ -1,0 +1,466 @@
+from __future__ import annotations
+
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Callable, List, Optional, Sequence
+
+from prekikoeru.core.models import ArchiveEntry, ArchiveInfo
+from prekikoeru.core.passwords import PasswordCandidate, PasswordContext
+from prekikoeru.core.paths import archive_output_name, ensure_empty_dir, sanitize_filename, unique_path
+from prekikoeru.infra.sevenzip.adapter import ExtractResult, PreparedArchive, SevenZip
+from prekikoeru.infra.sevenzip.errors import (
+    PK_CANCELLED,
+    PK_CORRUPT,
+    PK_PASSWORD,
+    PK_VOLUME_INCOMPLETE,
+    PasswordRejected,
+    SevenZipCancelled,
+    SevenZipError,
+    SevenZipFailed,
+)
+from prekikoeru.infra.sevenzip.progress import ExtractProgress
+from prekikoeru.infra.sevenzip.speed import ProcessIoSampler
+
+
+class ExtractStageError(Exception):
+    def __init__(self, code: str, message: str, *, detail: Optional[str] = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.detail = detail
+
+
+class PasswordRequired(ExtractStageError):
+    def __init__(self, tried: int, detail: Optional[str] = None):
+        super().__init__(
+            PK_PASSWORD,
+            "没有匹配的解压密码，需要补充",
+            detail=detail or f"tried={tried}",
+        )
+        self.tried = tried
+
+
+class ExtractionFailed(ExtractStageError):
+    pass
+
+
+class ExtractionCancelled(ExtractStageError):
+    def __init__(self, detail: Optional[str] = None):
+        super().__init__(PK_CANCELLED, "解压已取消", detail=detail)
+
+
+@dataclass
+class ExtractOutcome:
+    output_dir: Path
+    password: Optional[str]
+    candidate: Optional[PasswordCandidate]
+    entries: int
+    bytes: int
+    attempts: int
+
+
+ProgressSink = Optional[Callable[[ExtractProgress], None]]
+
+
+def _speed_sink(sink: ProgressSink, sampler: ProcessIoSampler) -> ProgressSink:
+    """把采样到的真实写盘速度塞进每一条进度事件。"""
+    if sink is None:
+        return None
+
+    def forward(progress: ExtractProgress) -> None:
+        sink(replace(progress, speed_bps=sampler.bytes_per_second()))
+
+    return forward
+
+
+class ExtractStage:
+    """测试即执行：先解最小加密文件，成功即保留并续解其余条目。"""
+
+    def __init__(
+        self,
+        sevenzip: SevenZip,
+        output_root: Path,
+        *,
+        max_parallel: int = 4,
+        timeout: Optional[float] = None,
+        idle_timeout: Optional[float] = 600.0,
+    ):
+        self.sevenzip = sevenzip
+        self.output_root = Path(output_root)
+        self.max_parallel = max(1, max_parallel)
+        self.timeout = timeout
+        self.idle_timeout = idle_timeout
+
+    def run(
+        self,
+        prepared: PreparedArchive,
+        task_id: str,
+        *,
+        output_name: Optional[str] = None,
+        task_name: str = "",
+        parent_name: str = "",
+        password_context: Optional[PasswordContext] = None,
+        cancel: Optional[threading.Event] = None,
+        on_progress: ProgressSink = None,
+        files: Optional[Sequence[ArchiveEntry]] = None,
+    ) -> ExtractOutcome:
+        info = prepared.info
+        source_files = list(files) if files is not None else list(info.files)
+        encrypted = [entry for entry in source_files if entry.encrypted]
+        base_name = output_name or archive_output_name(
+            (info.path or prepared.path).name
+        )
+        base_name = sanitize_filename(base_name)
+
+        self.output_root.mkdir(parents=True, exist_ok=True)
+        if not source_files:
+            # 前置过滤把条目全筛掉了：保留一个空输出目录，不启动 7z。
+            attempt_dir = ensure_empty_dir(self.output_root / f".{task_id}.attempt-1")
+            final_dir = unique_path(self.output_root / base_name)
+            os.replace(attempt_dir, final_dir)
+            return ExtractOutcome(
+                output_dir=final_dir,
+                password=None,
+                candidate=None,
+                entries=0,
+                bytes=0,
+                attempts=1,
+            )
+
+        context = password_context or PasswordContext()
+        verify_files = source_files
+        if prepared.force_type:
+            entry = self._stego_entry(source_files)
+            verify_files = [entry] if entry is not None else []
+        if not encrypted:
+            candidates: List[Optional[PasswordCandidate]] = [None]
+        else:
+            candidates = list(
+                context.candidates(
+                    archive_name=(info.path or prepared.path).name,
+                    task_name=task_name,
+                    parent_name=parent_name,
+                    inner_names=[entry.path for entry in source_files],
+                )
+            )
+            if not candidates:
+                raise PasswordRequired(0, "没有可用候选密码")
+
+        last_error: Optional[Exception] = None
+
+        sampler = ProcessIoSampler().start()
+        progress_sink = _speed_sink(on_progress, sampler)
+        try:
+            return self._run_candidates(
+                prepared,
+                candidates=candidates,
+                base_name=base_name,
+                files=source_files,
+                verify_files=verify_files,
+                encrypted=encrypted,
+                context=context,
+                task_id=task_id,
+                cancel=cancel,
+                on_progress=progress_sink,
+                on_spawn=sampler.add,
+            )
+        finally:
+            sampler.stop()
+
+    @staticmethod
+    def _stego_entry(files: Sequence[ArchiveEntry]) -> Optional[ArchiveEntry]:
+        """视频隐写包里的实际压缩包流：旧版固定取 2.zip，这里优先同名并兼容常见后缀。"""
+        by_name = {entry.path.lower(): entry for entry in files}
+        for name in ("2.zip", "2.7z", "2.rar"):
+            if name in by_name:
+                return by_name[name]
+        for entry in files:
+            if entry.path.lower().endswith((".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz")):
+                return entry
+        return None
+
+    def _run_candidates(
+        self,
+        prepared: PreparedArchive,
+        *,
+        candidates,
+        base_name: str,
+        files,
+        verify_files,
+        encrypted,
+        context: PasswordContext,
+        task_id: str,
+        cancel,
+        on_progress: ProgressSink,
+        on_spawn,
+    ) -> ExtractOutcome:
+        last_error: Optional[Exception] = None
+        for index, candidate in enumerate(candidates, 1):
+            if cancel is not None and cancel.is_set():
+                raise ExtractionCancelled()
+            password = candidate.value if candidate is not None else None
+            attempt_dir = ensure_empty_dir(self.output_root / f".{task_id}.attempt-{index}")
+            try:
+                self._extract_candidate(
+                    prepared,
+                    attempt_dir,
+                    password=password,
+                    encrypted=bool(encrypted),
+                    cancel=cancel,
+                    on_progress=on_progress,
+                    on_spawn=on_spawn,
+                    files=files,
+                )
+                self._verify(attempt_dir, verify_files)
+                final_dir = unique_path(self.output_root / base_name)
+                os.replace(attempt_dir, final_dir)
+                if candidate is not None:
+                    context.record_success(candidate)
+                return ExtractOutcome(
+                    output_dir=final_dir,
+                    password=password,
+                    candidate=candidate,
+                    entries=len(verify_files),
+                    bytes=sum(entry.size for entry in verify_files),
+                    attempts=index,
+                )
+            except PasswordRejected as err:
+                last_error = err
+                self._cleanup(attempt_dir)
+                continue
+            except SevenZipCancelled:
+                self._cleanup(attempt_dir)
+                raise ExtractionCancelled()
+            except SevenZipError as err:
+                self._cleanup(attempt_dir)
+                raise ExtractionFailed(err.code, err.message, detail=err.detail) from err
+            except OSError as err:
+                self._cleanup(attempt_dir)
+                raise ExtractionFailed(
+                    PK_CORRUPT,
+                    f"解压结果处理失败：{err}",
+                    detail=str(err),
+                ) from err
+
+        raise PasswordRequired(len(candidates), detail=str(last_error) if last_error else None)
+
+    def _extract_candidate(
+        self,
+        prepared: PreparedArchive,
+        attempt_dir: Path,
+        *,
+        password: Optional[str],
+        encrypted: bool,
+        cancel: Optional[threading.Event],
+        on_progress: ProgressSink,
+        on_spawn=None,
+        files: Optional[Sequence[ArchiveEntry]] = None,
+    ) -> None:
+        info = prepared.info
+        files = list(files) if files is not None else info.files
+        selected = None if len(files) == len(info.files) else [entry.path for entry in files]
+        if prepared.force_type:
+            # 视频隐写包与旧版一致：用 -t# 取出里面的压缩包流（通常 2.zip），
+            # 不把视频流 "1" 当成解压结果；内层包交给子任务继续解。
+            entry = self._stego_entry(files)
+            if entry is None:
+                return
+            self.sevenzip.extract(
+                prepared.path,
+                attempt_dir,
+                password=password,
+                entries=[entry.path],
+                on_progress=on_progress,
+                cancel=cancel,
+                timeout=self.timeout,
+                idle_timeout=self.idle_timeout,
+                password_attempt=encrypted,
+                codepage=prepared.info.codepage,
+                on_spawn=on_spawn,
+                force_type=True,
+            )
+            return
+        if info.solid or len(files) <= 1:
+            self.sevenzip.extract(
+                prepared.path,
+                attempt_dir,
+                password=password,
+                entries=selected,
+                on_progress=on_progress,
+                cancel=cancel,
+                timeout=self.timeout,
+                idle_timeout=self.idle_timeout,
+                password_attempt=encrypted,
+                codepage=prepared.info.codepage,
+                on_spawn=on_spawn,
+            )
+            return
+        if not encrypted:
+            # 未加密包按阈值拆条目多进程；加密包仍由下面的“先试最小文件”逻辑处理。
+            if self.max_parallel > 1 and len(files) > 1:
+                self._extract_parallel(
+                    prepared,
+                    attempt_dir,
+                    [entry.path for entry in files],
+                    None,
+                    cancel,
+                    on_progress,
+                    on_spawn,
+                    files,
+                    password_attempt=False,
+                )
+            else:
+                self.sevenzip.extract(
+                    prepared.path,
+                    attempt_dir,
+                    password=None,
+                    entries=selected,
+                    on_progress=on_progress,
+                    cancel=cancel,
+                    timeout=self.timeout,
+                    idle_timeout=self.idle_timeout,
+                    password_attempt=False,
+                    codepage=prepared.info.codepage,
+                    on_spawn=on_spawn,
+                )
+            return
+
+        encrypted_files = [entry for entry in files if entry.encrypted]
+        test_entry = (
+            min(encrypted_files, key=lambda entry: entry.size)
+            if encrypted_files
+            else files[0]
+        )
+        self.sevenzip.extract(
+            prepared.path,
+            attempt_dir,
+            password=password,
+            entries=[test_entry.path],
+            on_progress=None,
+            cancel=cancel,
+            timeout=self.timeout,
+            idle_timeout=self.idle_timeout,
+            password_attempt=True,
+            codepage=prepared.info.codepage,
+        )
+
+        rest = [entry.path for entry in files if entry.path != test_entry.path]
+        if not rest:
+            return
+        if self.max_parallel > 1 and len(rest) > 1:
+            self._extract_parallel(
+                prepared, attempt_dir, rest, password, cancel, on_progress, on_spawn, files
+            )
+        else:
+            self.sevenzip.extract(
+                prepared.path,
+                attempt_dir,
+                password=password,
+                entries=rest,
+                on_progress=on_progress,
+                cancel=cancel,
+                timeout=self.timeout,
+                idle_timeout=self.idle_timeout,
+                password_attempt=True,
+                codepage=prepared.info.codepage,
+                on_spawn=on_spawn,
+            )
+
+    def _extract_parallel(
+        self,
+        prepared: PreparedArchive,
+        attempt_dir: Path,
+        entries: Sequence[str],
+        password: Optional[str],
+        cancel: Optional[threading.Event],
+        on_progress: ProgressSink,
+        on_spawn=None,
+        files: Optional[Sequence[ArchiveEntry]] = None,
+        password_attempt: bool = True,
+    ) -> None:
+        lock = threading.Lock()
+        source_files = list(files) if files is not None else prepared.info.files
+        entry_sizes = {entry.path: max(0, entry.size) for entry in source_files}
+        total_bytes = sum(entry_sizes.get(entry, 0) for entry in entries) or 1
+        percent_by_entry = {entry: 0.0 for entry in entries}
+
+        def sink_for(entry: str):
+            def sink(progress: ExtractProgress) -> None:
+                if on_progress is None:
+                    return
+                with lock:
+                    percent_by_entry[entry] = max(
+                        percent_by_entry[entry], float(progress.percent)
+                    )
+                    weighted = sum(
+                        percent_by_entry[item] / 100.0 * entry_sizes.get(item, 0)
+                        for item in entries
+                    )
+                on_progress(
+                    ExtractProgress(
+                        percent=int(weighted / total_bytes * 100),
+                        current_file=progress.current_file,
+                        message=progress.message,
+                        raw=progress.raw,
+                    )
+                )
+
+            return sink
+
+        def one(entry: str) -> ExtractResult:
+            if cancel is not None and cancel.is_set():
+                raise SevenZipCancelled("PK-1901", "解压已取消")
+            return self.sevenzip.extract(
+                prepared.path,
+                attempt_dir,
+                password=password,
+                entries=[entry],
+                on_progress=sink_for(entry),
+                cancel=cancel,
+                timeout=self.timeout,
+                idle_timeout=self.idle_timeout,
+                password_attempt=password_attempt,
+                codepage=prepared.info.codepage,
+                on_spawn=on_spawn,
+            )
+
+        errors: List[Exception] = []
+        with ThreadPoolExecutor(max_workers=self.max_parallel) as pool:
+            futures = [pool.submit(one, entry) for entry in entries]
+            for future in as_completed(futures):
+                try:
+                    future.result()
+                except Exception as err:  # noqa: BLE001 - 汇总后统一抛第一个
+                    errors.append(err)
+        if errors:
+            first = errors[0]
+            if isinstance(first, SevenZipError):
+                raise first
+            raise ExtractionFailed(PK_CORRUPT, f"并行解压失败：{first}") from first
+
+    @staticmethod
+    def _verify(attempt_dir: Path, files: Sequence[ArchiveEntry]) -> None:
+        for entry in files:
+            target = attempt_dir / entry.path.replace("/", os.sep)
+            if not target.exists():
+                raise SevenZipFailed(
+                    PK_CORRUPT,
+                    f"解压结果缺少文件：{entry.path}",
+                    detail=str(attempt_dir),
+                )
+            if target.stat().st_size != entry.size:
+                raise SevenZipFailed(
+                    PK_CORRUPT,
+                    f"解压结果大小不符：{entry.path} "
+                    f"({target.stat().st_size} != {entry.size})",
+                    detail=str(attempt_dir),
+                )
+
+    @staticmethod
+    def _cleanup(path: Path) -> None:
+        import shutil
+
+        shutil.rmtree(path, ignore_errors=True)

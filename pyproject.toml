@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prekikoeru"
+version = "0.2.0.dev0"
+description = "Kikoeru 音声库入库前处理流水线（重构版）"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = [
+    "PyYAML>=6",
+    "Pillow>=10",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+gui = ["PySide6-Essentials>=6.7"]
+engine = ["fastapi>=0.115", "uvicorn>=0.30"]
+web = ["pywebview>=5.3", "fastapi>=0.115", "uvicorn>=0.30"]
+dev = ["pytest>=8", "pytest-qt>=4.4", "pytest-timeout>=2.3", "pyinstaller>=5.2"]
+
+[project.scripts]
+prekikoeru = "prekikoeru.__main__:main"
+prekikoeru-gui = "prekikoeru.ui.app:main"
+prekikoeru-web = "prekikoeru.ui_web.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+prekikoeru = ["ui/theme/*.qss"]
