@@ -33,7 +33,13 @@ jobs:
         shell: pwsh
         env:
           PYTHONPATH: src
-        run: python -m pytest -q
+        run: |
+          # 用不含 8.3 短名的临时目录，避免 Windows runner 上
+          # C:\Users\runneradmin\... 与 C:\Users\RUNNER~1\... 两种写法互相比较失败
+          New-Item -ItemType Directory -Force C:\t | Out-Null
+          $env:TEMP = 'C:\t'
+          $env:TMP = 'C:\t'
+          python -m pytest -q
 
   frontend:
     name: tsc + vite build (Node 20)

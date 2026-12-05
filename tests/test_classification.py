@@ -4,6 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -125,6 +126,12 @@ class ParallelismTest(unittest.TestCase):
 
 class PipelineScheduleTest(unittest.TestCase):
     def setUp(self):
+        # 并行上限 = min(配置, M, cores-2)，在 2 核 CI 机器上会压到 2；
+        # 这里固定 cpu_count，让断言不受机器核数影响。
+        self._cpu_count = mock.patch("os.cpu_count", return_value=20)
+        self._cpu_count.start()
+        self.addCleanup(self._cpu_count.stop)
+
         self.config = default_config()
         self.config.extraction.task_workers = 2
         self.config.extraction.global_7z_limit = 6
