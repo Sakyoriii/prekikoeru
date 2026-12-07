@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from prekikoeru.infra.sevenzip.errors import PK_CANCELLED, SevenZipCancelled
 
@@ -167,9 +167,16 @@ class ExtractionGate:
             self._io_active -= 1
         self._condition.notify_all()
 
-    def acquire(self, mode: str, cancel: Optional[threading.Event] = None) -> None:
+    def acquire(
+        self,
+        mode: str,
+        cancel: Optional[threading.Event] = None,
+        *,
+        on_wait: Optional[Callable[[bool], None]] = None,
+    ) -> None:
         if mode not in {"mt", "st", "io"}:
             raise ValueError(f"未知解压模式：{mode}")
+        waited = False
         with self._condition:
             if self._closed:
                 raise _cancelled("解压门已关闭")
@@ -180,6 +187,10 @@ class ExtractionGate:
             self._waiters += 1
             try:
                 while not self._can_enter(mode):
+                    if not waited:
+                        waited = True
+                        if on_wait is not None:
+                            on_wait(True)
                     if self._closed:
                         raise _cancelled("解压门已关闭")
                     if _cancel_requested(cancel):
@@ -195,14 +206,22 @@ class ExtractionGate:
                     self._mt_waiting -= 1
                 self._waiters -= 1
                 self._condition.notify_all()
+                if waited and on_wait is not None:
+                    on_wait(False)
 
     def release(self, mode: str) -> None:
         with self._condition:
             self._leave(mode)
 
     @contextmanager
-    def hold(self, mode: str, cancel: Optional[threading.Event] = None) -> Iterator[None]:
-        self.acquire(mode, cancel)
+    def hold(
+        self,
+        mode: str,
+        cancel: Optional[threading.Event] = None,
+        *,
+        on_wait: Optional[Callable[[bool], None]] = None,
+    ) -> Iterator[None]:
+        self.acquire(mode, cancel, on_wait=on_wait)
         try:
             yield
         finally:

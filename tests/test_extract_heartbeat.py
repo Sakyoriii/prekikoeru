@@ -48,6 +48,26 @@ class ProgressHeartbeatTest(unittest.TestCase):
         self.assertIsNone(stop)
         self.assertIsNone(thread)
 
+    def test_fallback_total_enables_heartbeat_when_entry_sizes_missing(self):
+        sampler = FakeSampler(0)
+        events = []
+        stop, thread = ExtractStage._start_progress_heartbeat(
+            sampler,
+            [SimpleNamespace(size=0)],
+            events.append,
+            fallback_total=1000,
+        )
+        self.assertIsNotNone(stop)
+        self.assertIsNotNone(thread)
+        try:
+            sampler.written = 400
+            time.sleep(0.35)
+        finally:
+            stop.set()
+            thread.join(timeout=2)
+        self.assertTrue(events)
+        self.assertEqual(events[-1].percent, 40)
+
 
 if __name__ == "__main__":
     unittest.main()

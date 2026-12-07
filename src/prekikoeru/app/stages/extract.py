@@ -16,6 +16,7 @@ from prekikoeru.core.paths import (
     ensure_empty_dir,
     sanitize_filename,
 )
+from prekikoeru.core.scan import archive_disk_size
 from prekikoeru.infra.sevenzip.adapter import ExtractResult, PreparedArchive, SevenZip
 from prekikoeru.infra.sevenzip.errors import (
     PK_CANCELLED,
@@ -134,6 +135,8 @@ class ExtractStage:
         password_context: Optional[PasswordContext] = None,
         cancel: Optional[threading.Event] = None,
         on_progress: ProgressSink = None,
+        on_status: Optional[Callable[[Optional[str]], None]] = None,
+        preferred_password: Optional[str] = None,
         files: Optional[Sequence[ArchiveEntry]] = None,
     ) -> ExtractOutcome:
         info = prepared.info
@@ -161,8 +164,14 @@ class ExtractStage:
         context = password_context or PasswordContext()
         verify_files = source_files
         # 解压门只包实际解压段：probe/后处理/改名的锁顺序保持在门外。
+        def _gate_wait(waiting: bool) -> None:
+            if on_status is not None:
+                on_status("等待并发槽" if waiting else None)
+
         gate_holder = (
-            self.gate.hold(self.mode, cancel) if self.gate is not None else None
+            self.gate.hold(self.mode, cancel, on_wait=_gate_wait)
+            if self.gate is not None
+            else None
         )
         if gate_holder is not None:
             gate_holder.__enter__()
@@ -179,6 +188,8 @@ class ExtractStage:
                 parent_name=parent_name,
                 cancel=cancel,
                 on_progress=on_progress,
+                on_status=on_status,
+                preferred_password=preferred_password,
             )
         except (SevenZipCancelled,):
             raise
@@ -200,6 +211,8 @@ class ExtractStage:
         parent_name: str,
         cancel,
         on_progress: ProgressSink,
+        on_status: Optional[Callable[[Optional[str]], None]] = None,
+        preferred_password: Optional[str] = None,
     ) -> ExtractOutcome:
         if prepared.force_type:
             entry = self._stego_entry(source_files)
@@ -215,15 +228,31 @@ class ExtractStage:
                     inner_names=[entry.path for entry in source_files],
                 )
             )
+            if preferred_password:
+                hit = next(
+                    (c for c in candidates if c is not None and c.value == preferred_password),
+                    None,
+                )
+                if hit is not None:
+                    candidates = [hit, *(c for c in candidates if c is not hit)]
+                else:
+                    candidates.insert(0, PasswordCandidate(value=preferred_password, source="probe"))
             if not candidates:
                 raise PasswordRequired(0, "没有可用候选密码")
 
-        sampler = ProcessIoSampler().start()
+        sampler = ProcessIoSampler(interval=0.2).start()
         progress_sink = _speed_sink(on_progress, sampler)
         # 7z 在重定向到管道时可能把 `\r` 进度攒到缓冲区满才吐出来；
         # 用进程真实写盘字节做一个低频兜底，保证分卷/大包在 UI 上也会走。
+        fallback_total = (
+            int(getattr(prepared.info, "total_size", 0) or 0)
+            or archive_disk_size(prepared.info.path or prepared.path)
+        )
         heartbeat_stop, heartbeat = self._start_progress_heartbeat(
-            sampler, verify_files, progress_sink
+            sampler,
+            verify_files,
+            progress_sink,
+            fallback_total=fallback_total,
         )
         try:
             return self._run_candidates(
@@ -237,9 +266,11 @@ class ExtractStage:
                 task_id=task_id,
                 cancel=cancel,
                 on_progress=progress_sink,
+                on_status=on_status,
                 on_spawn=sampler.add,
                 on_exit=sampler.finish,
                 sampler=sampler,
+                preverified_first=bool(preferred_password),
             )
         finally:
             if heartbeat_stop is not None:
@@ -249,9 +280,11 @@ class ExtractStage:
             sampler.stop()
 
     @staticmethod
-    def _start_progress_heartbeat(sampler, files, sink):
+    def _start_progress_heartbeat(sampler, files, sink, *, fallback_total: int = 0):
         """按 7z 实际写盘字节估算进度；只在 7z 的百分比迟迟不来时兜底。"""
         total = sum(max(0, int(getattr(entry, "size", 0) or 0)) for entry in files)
+        if total <= 0 and files:
+            total = max(0, int(fallback_total or 0))
         if sink is None or total <= 0:
             return None, None
         stop = threading.Event()
@@ -259,7 +292,7 @@ class ExtractStage:
         def loop() -> None:
             last = 0
             seen_gen = getattr(sampler, "generation", 0)
-            while not stop.wait(0.5):
+            while not stop.wait(0.25):
                 current_gen = getattr(sampler, "generation", 0)
                 if current_gen != seen_gen:
                     seen_gen = current_gen
@@ -313,15 +346,25 @@ class ExtractStage:
         task_id: str,
         cancel,
         on_progress: ProgressSink,
+        on_status: Optional[Callable[[Optional[str]], None]] = None,
         on_spawn,
         on_exit=None,
         sampler: Optional[ProcessIoSampler] = None,
+        preverified_first: bool = False,
     ) -> ExtractOutcome:
         last_error: Optional[Exception] = None
+        total_candidates = len(candidates)
         for index, candidate in enumerate(candidates, 1):
             if cancel is not None and cancel.is_set():
                 raise ExtractionCancelled()
             password = candidate.value if candidate is not None else None
+            if (
+                on_status is not None
+                and encrypted
+                and total_candidates > 1
+                and not (preverified_first and index == 1)
+            ):
+                on_status(f"试密码 {index}/{total_candidates}")
             attempt_dir = ensure_empty_dir(self.output_root / f".{task_id}.attempt-{index}")
             try:
                 self._extract_candidate(
@@ -331,6 +374,7 @@ class ExtractStage:
                     encrypted=bool(encrypted),
                     cancel=cancel,
                     on_progress=on_progress,
+                    on_status=on_status,
                     on_spawn=on_spawn,
                     on_exit=on_exit,
                     files=files,
@@ -406,6 +450,7 @@ class ExtractStage:
         encrypted: bool,
         cancel: Optional[threading.Event],
         on_progress: ProgressSink,
+        on_status: Optional[Callable[[Optional[str]], None]] = None,
         on_spawn=None,
         on_exit=None,
         files: Optional[Sequence[ArchiveEntry]] = None,
@@ -505,6 +550,8 @@ class ExtractStage:
         )
 
         rest = [entry.path for entry in files if entry.path != test_entry.path]
+        if on_status is not None:
+            on_status(None)
         if not rest:
             return
         if self.max_parallel > 1 and len(rest) > 1:

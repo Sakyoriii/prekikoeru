@@ -67,6 +67,7 @@ class EngineService:
         self._lock = threading.Lock()
         self._tasks: Dict[str, Task] = {}
         self._last_progress: Dict[str, float] = {}
+        self._last_progress_phase: Dict[str, tuple] = {}
         self._log_lines: Deque[str] = deque(maxlen=2000)
         self.started_at = datetime.now()
         self.session_id = uuid.uuid4().hex[:12]
@@ -130,7 +131,8 @@ class EngineService:
             self._tasks[task.id] = task
 
         if kind == "progress":
-            if not self._throttled(task.id):
+            force = bool(event.data.get("force"))
+            if not self._throttled(task, force=force):
                 self.bus.publish("task.progress", task=task_dict(task))
             return
 
@@ -165,13 +167,16 @@ class EngineService:
         # 其余（例如自定义阶段的 emit）一律当状态更新
         self.bus.publish("task.updated", task=task_dict(task), reason=kind)
 
-    def _throttled(self, task_id: str) -> bool:
+    def _throttled(self, task: Task, *, force: bool = False) -> bool:
         now = time.monotonic()
+        phase = (task.status, task.stage)
         with self._lock:
-            last = self._last_progress.get(task_id, 0.0)
-            if now - last < PROGRESS_INTERVAL:
+            last = self._last_progress.get(task.id, 0.0)
+            prev_phase = self._last_progress_phase.get(task.id)
+            if not force and prev_phase == phase and now - last < PROGRESS_INTERVAL:
                 return True
-            self._last_progress[task_id] = now
+            self._last_progress[task.id] = now
+            self._last_progress_phase[task.id] = phase
             return False
 
     # ---- 查询 ----------------------------------------------------------

@@ -208,6 +208,9 @@ class Runtime:
                 merge_into=parent.output_root,
             )
             runtime.pipeline.on_update = lambda task: manager.emit("progress", task)
+            runtime.pipeline.on_milestone = lambda task: manager.emit(
+                "progress", task, force=True
+            )
             runtime.manager = manager
         return runtime
 

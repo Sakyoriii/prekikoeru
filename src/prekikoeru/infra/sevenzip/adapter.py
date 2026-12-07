@@ -245,9 +245,17 @@ class SevenZip:
             return ", ".join(parts[:8]) + f" …（共 {len(numbers)} 卷）"
         return ", ".join(parts)
 
+    @staticmethod
+    def _make_volume_temp_dir(parent: Path, prefix: str) -> Path:
+        """优先在源目录同卷建临时目录以支持硬链接零拷贝；不可写时退回系统临时目录。"""
+        try:
+            return Path(tempfile.mkdtemp(prefix=f".pkvol-{prefix}-", dir=str(parent)))
+        except OSError:
+            return Path(tempfile.mkdtemp(prefix=f"prekikoeru-{prefix}-"))
+
     def _materialize_rar(self, volume: VolumeSet):
         """把 RAR 分卷硬链接/复制到临时目录，改成 7z 规范名；原文件不动。"""
-        temp_dir = Path(tempfile.mkdtemp(prefix="prekikoeru-rar-"))
+        temp_dir = self._make_volume_temp_dir(volume.entry_point.parent, "rar")
         base = Path(volume.family).name or "archive"
         for index, source in enumerate(volume.paths, 1):
             target = temp_dir / f"{base}.part{index:02d}.rar"
@@ -286,7 +294,7 @@ class SevenZip:
         except OSError:
             return None
 
-        temp_dir = Path(tempfile.mkdtemp(prefix="prekikoeru-obf-"))
+        temp_dir = self._make_volume_temp_dir(archive.parent, "obf")
         try:
             if head.startswith(_ZIP_HEADERS):
                 for index, source in enumerate(parts, 1):
@@ -460,6 +468,142 @@ class SevenZip:
         return PreparedArchive(
             path=entry, info=info, volume_set=volume, force_type=force_type
         )
+
+    def prepare_with_passwords(
+        self,
+        archive: Path,
+        passwords: Sequence[Optional[str]],
+        *,
+        timeout: Optional[float] = 60.0,
+        cancel=None,
+        force_type: bool = False,
+        on_attempt: Optional[Callable[[int, int, Optional[str]], None]] = None,
+    ) -> Tuple[PreparedArchive, Optional[str]]:
+        """只物化一次分卷并在同一入口上依次试密码，避免加密头分卷每试错一次就重复建临时目录/复制。"""
+        attempts = list(passwords) if passwords else [None]
+        temp_dir: Optional[Path] = None
+        volume: Optional[VolumeSet] = None
+        ambiguous_numeric = False
+
+        obfuscated = self._materialize_obfuscated(archive)
+        if obfuscated is not None:
+            entry, temp_dir = obfuscated
+        else:
+            renamed = self._materialize_renamed_volumes(archive)
+            if renamed is not None:
+                entry, temp_dir = renamed
+            else:
+                volume = self._scan_volume_set(archive)
+                entry = volume.entry_point if volume is not None else archive
+                ambiguous_numeric = (
+                    volume is not None
+                    and volume.kind == "numeric"
+                    and volume.missing_is_prefix
+                )
+                if volume is not None and not ambiguous_numeric:
+                    if not volume.complete or (volume.kind == "zip_legacy" and volume.note):
+                        raise SevenZipFailed(
+                            PK_VOLUME_INCOMPLETE,
+                            f"分卷不完整，缺少：{self._missing_text(volume)}",
+                            detail=str(volume.paths),
+                        )
+
+        last_error: Optional[SevenZipError] = None
+        rar_materialized = False
+        total = len(attempts)
+        try:
+            for idx, password in enumerate(attempts, 1):
+                if cancel is not None and cancel.is_set():
+                    raise SevenZipCancelled("PK-1901", "探测已取消")
+                if on_attempt is not None:
+                    on_attempt(idx, total, password)
+                try:
+                    info = self.list(
+                        entry,
+                        password,
+                        timeout=timeout,
+                        cancel=cancel,
+                        force_type=force_type,
+                    )
+                except PasswordRejected as err:
+                    last_error = err
+                    continue
+                except SevenZipCancelled:
+                    raise
+                except SevenZipFailed as first_error:
+                    if ambiguous_numeric and temp_dir is None:
+                        raise SevenZipFailed(
+                            PK_VOLUME_INCOMPLETE,
+                            f"分卷不完整，缺少：{self._missing_text(volume)}",
+                            detail=str(volume.paths),
+                        ) from first_error
+                    if (
+                        not rar_materialized
+                        and temp_dir is None
+                        and volume is not None
+                        and volume.kind == "rar"
+                    ):
+                        try:
+                            temp_entry, temp_dir = self._materialize_rar(volume)
+                        except OSError:
+                            last_error = first_error
+                            continue
+                        entry = temp_entry
+                        rar_materialized = True
+                        try:
+                            info = self.list(
+                                entry,
+                                password,
+                                timeout=timeout,
+                                cancel=cancel,
+                                force_type=force_type,
+                            )
+                        except PasswordRejected as err:
+                            last_error = err
+                            continue
+                        except SevenZipCancelled:
+                            raise
+                        except SevenZipFailed as err:
+                            last_error = err
+                            continue
+                    else:
+                        last_error = first_error
+                        continue
+
+                if ambiguous_numeric:
+                    volume = None
+                info.path = archive
+                if (
+                    temp_dir is None
+                    and volume is not None
+                    and info.volume_count is not None
+                    and info.volume_count != volume.count
+                ):
+                    raise SevenZipFailed(
+                        PK_VOLUME_INCOMPLETE,
+                        f"7z 报告 {info.volume_count} 卷，实际找到 {volume.count} 个",
+                        detail=str(volume.paths),
+                    )
+                return (
+                    PreparedArchive(
+                        path=entry,
+                        info=info,
+                        volume_set=volume,
+                        temp_dir=temp_dir,
+                        force_type=force_type,
+                    ),
+                    password,
+                )
+        except Exception:
+            if temp_dir is not None:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+            raise
+
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        if last_error is not None:
+            raise last_error
+        raise PasswordRejected("PK-1102", "需要密码")
 
     def list(
         self,

@@ -132,6 +132,7 @@ class Pipeline:
         password_context: Optional[PasswordContext] = None,
         rename_stage: Optional[RenameStage] = None,
         on_update: UpdateCallback = None,
+        on_milestone: UpdateCallback = None,
         on_child: ChildCallback = None,
         limiter=None,
         gate=None,
@@ -142,6 +143,7 @@ class Pipeline:
         self.password_context = password_context or PasswordContext()
         self.rename_stage = rename_stage
         self.on_update = on_update
+        self.on_milestone = on_milestone
         self.on_child = on_child
         self.output_root = Path(config.paths.output)
         # V2.1 调度：M 个全局 7z 许可 + MT/ST/IO 解压门
@@ -320,10 +322,19 @@ class Pipeline:
         if required * 2 <= free:
             yield
             return
-        while not self._large_task_lock.acquire(timeout=0.2):
-            if cancel.is_set():
-                raise ExtractionCancelled()
+        waited = False
+        if not self._large_task_lock.acquire(blocking=False):
+            waited = True
+            task.current_file = "等待大包磁盘锁"
+            self._update(task, force=True)
+            while not self._large_task_lock.acquire(timeout=0.2):
+                if cancel.is_set():
+                    task.current_file = None
+                    raise ExtractionCancelled()
         try:
+            if waited:
+                task.current_file = None
+                self._update(task, force=True)
             # 等锁期间磁盘可能又被占用，重新检查一次。
             self._check_output_space(task, required)
             yield
@@ -331,26 +342,33 @@ class Pipeline:
             self._large_task_lock.release()
 
     def run(self, task: Task, cancel: threading.Event) -> None:
-        task.stage = Stage.EXTRACT
+        task.status = TaskStatus.PROBING
+        task.stage = Stage.PROBE
+        task.current_file = None
         task.progress = max(task.progress, 0.01)
-        self._update(task)
+        self._update(task, force=True)
 
         prepared: Optional[PreparedArchive] = None
         try:
             prepared = self._probe(task, cancel)
             if prepared is None:
                 task.status = TaskStatus.NEEDS_PASSWORD
+                task.stage = Stage.EXTRACT
+                task.current_file = None
                 task.progress = 0.03
                 task.error = TaskError(
                     code=PK_PASSWORD,
                     message="没有匹配的密码，需要补充",
                     stage=Stage.EXTRACT,
                 )
-                self._update(task)
+                self._update(task, force=True)
                 return
 
-            task.progress = 0.03
-            self._update(task)
+            task.status = TaskStatus.EXTRACTING
+            task.stage = Stage.EXTRACT
+            task.current_file = None
+            task.progress = max(task.progress, 0.03)
+            self._update(task, force=True)
             task.archive = prepared.info
             schedule = self._schedule_info(prepared)
             # 诊断：为什么并行/不并行，详情页直接读这条记录。
@@ -372,6 +390,10 @@ class Pipeline:
                 filter_dirs=self.config.filters.filter_dirs,
                 match=self.config.filters.match,
             )
+            def on_extract_status(label: Optional[str]) -> None:
+                task.current_file = label
+                self._update(task, force=True)
+
             with self._output_space_guard(task, pre_files, cancel):
                 outcome = stage.run(
                     prepared,
@@ -380,6 +402,8 @@ class Pipeline:
                     password_context=self.password_context,
                     cancel=cancel,
                     on_progress=self._extract_progress_callback(task),
+                    on_status=on_extract_status,
+                    preferred_password=task.password,
                     files=pre_files,
                 )
             task.current_file = None
@@ -423,57 +447,63 @@ class Pipeline:
             self._update(task)
         except PasswordRequired as err:
             task.status = TaskStatus.NEEDS_PASSWORD
+            task.current_file = None
             task.error = TaskError(
                 code=err.code,
                 message=err.message,
                 stage=Stage.EXTRACT,
                 detail=err.detail,
             )
-            self._update(task)
+            self._update(task, force=True)
         except ExtractionCancelled as err:
             task.status = TaskStatus.CANCELLED
+            task.current_file = None
             task.error = TaskError(
                 code=err.code,
                 message=err.message,
                 stage=Stage.EXTRACT,
                 detail=err.detail,
             )
-            self._update(task)
+            self._update(task, force=True)
         except ExtractionFailed as err:
             task.status = TaskStatus.FAILED
+            task.current_file = None
             task.error = TaskError(
                 code=err.code,
                 message=err.message,
                 stage=Stage.EXTRACT,
                 detail=err.detail,
             )
-            self._update(task)
+            self._update(task, force=True)
         except PostProcessError as err:
             task.status = TaskStatus.FAILED
+            task.current_file = None
             task.error = TaskError(
                 code="PK-2000",
                 message=str(err),
                 stage=task.stage,
             )
-            self._update(task)
+            self._update(task, force=True)
         except (SevenZipCancelled, SevenZipError) as err:
             task.status = TaskStatus.CANCELLED if isinstance(err, SevenZipCancelled) else TaskStatus.FAILED
+            task.current_file = None
             task.error = TaskError(
                 code=getattr(err, "code", PK_CANCELLED),
                 message=getattr(err, "message", str(err)),
                 stage=Stage.EXTRACT,
                 detail=getattr(err, "detail", None),
             )
-            self._update(task)
+            self._update(task, force=True)
         except OSError as err:
             task.status = TaskStatus.FAILED
+            task.current_file = None
             task.error = TaskError(
                 code="PK-1201",
                 message=f"文件操作失败：{err}",
                 stage=Stage.EXTRACT,
                 detail=str(err),
             )
-            self._update(task)
+            self._update(task, force=True)
         finally:
             if prepared is not None:
                 prepared.close()
@@ -486,15 +516,19 @@ class Pipeline:
             # 兜底心跳不带文件名；不要用它把 7z 刚报的当前文件清空。
             if progress.current_file:
                 task.current_file = progress.current_file
-            task.speed_bps = int(getattr(progress, "speed_bps", 0) or 0)
-            now = time.monotonic()
-            if progress.percent < 100 and now - last[0] < 0.1:
-                return
-            last[0] = now
+            speed_bps = int(getattr(progress, "speed_bps", 0) or 0)
+            if speed_bps > 0:
+                task.speed_bps = speed_bps
             percent = max(0, min(100, int(progress.percent)))
             mapped = 0.03 + 0.73 * (percent / 100.0)
+            # 先过滤无效/倒退的进度（如 7z 刚启动吐出的 0%），再更新节流时间戳，
+            # 避免 0% 误刷 last[0] 把紧随其后的写盘心跳估算进度吞掉。
             if mapped <= task.progress and percent < 100:
                 return
+            now = time.monotonic()
+            if percent < 100 and now - last[0] < 0.1:
+                return
+            last[0] = now
             task.progress = max(task.progress, mapped)
             self._update(task)
 
@@ -905,13 +939,67 @@ class Pipeline:
 
     def _probe(self, task: Task, cancel: threading.Event) -> Optional[PreparedArchive]:
         source = task.source
+        force_type = self._force_type(source)
+        timeout = self.config.extraction.timeout.probe_seconds
+        candidates = self.password_context.candidates(
+            archive_name=source.name,
+            task_name=task.name,
+            parent_name=source.parent.name if source.parent else "",
+        )
+        total_candidates = len(candidates)
+
+        def report_probe_attempt(candidate_index: int) -> None:
+            if total_candidates <= 0:
+                return
+            task.current_file = f"试密码 {candidate_index}/{total_candidates}"
+            # 在探测阶段（1% → 2.9%）给出微推进，避免加密头多密码试错时看起来死卡 1%
+            task.progress = max(
+                task.progress,
+                min(0.029, 0.01 + 0.019 * (candidate_index / total_candidates)),
+            )
+            self._update(task, force=True)
+
+        prepare_batch = getattr(self.sevenzip, "prepare_with_passwords", None)
+        if callable(prepare_batch):
+            passwords: List[Optional[str]] = [None, *(c.value for c in candidates)]
+
+            def on_attempt(idx: int, _total: int, password: Optional[str]) -> None:
+                if password is not None:
+                    report_probe_attempt(idx - 1)
+
+            try:
+                prepared, matched_password = prepare_batch(
+                    source,
+                    passwords,
+                    timeout=timeout,
+                    cancel=cancel,
+                    force_type=force_type,
+                    on_attempt=on_attempt,
+                )
+            except PasswordRejected:
+                return None
+            except SevenZipCancelled:
+                raise
+            except SevenZipFailed as err:
+                if err.code == PK_PASSWORD:
+                    return None
+                raise
+
+            if matched_password is not None:
+                matched = next(
+                    (c for c in candidates if c.value == matched_password), None
+                )
+                if matched is not None:
+                    self._remember_probe_candidate(task, matched)
+            return prepared
+
         try:
             return self.sevenzip.prepare(
                 source,
                 password=None,
-                timeout=self.config.extraction.timeout.probe_seconds,
+                timeout=timeout,
                 cancel=cancel,
-                force_type=self._force_type(source),
+                force_type=force_type,
             )
         except PasswordRejected:
             pass
@@ -921,25 +1009,21 @@ class Pipeline:
             # 其他探测失败交给下面的候选流程再试一次/最终报错
             pass
 
-        candidates = self.password_context.candidates(
-            archive_name=source.name,
-            task_name=task.name,
-            parent_name=source.parent.name if source.parent else "",
-        )
         if not candidates:
             return None
 
         last_error: Optional[SevenZipError] = None
-        for candidate in candidates:
+        for idx, candidate in enumerate(candidates, 1):
             if cancel.is_set():
                 raise SevenZipCancelled(PK_CANCELLED, "探测已取消")
+            report_probe_attempt(idx)
             try:
                 prepared = self.sevenzip.prepare(
                     source,
                     password=candidate.value,
-                    timeout=self.config.extraction.timeout.probe_seconds,
+                    timeout=timeout,
                     cancel=cancel,
-                    force_type=self._force_type(source),
+                    force_type=force_type,
                 )
                 self._remember_probe_candidate(task, candidate)
                 return prepared
@@ -961,7 +1045,10 @@ class Pipeline:
         # 记录到任务上便于 UI 展示；真正命中统计在成功解压后由 ExtractStage 处理
         task.password = candidate.value
 
-    def _update(self, task: Task) -> None:
+    def _update(self, task: Task, *, force: bool = False) -> None:
+        if force and self.on_milestone is not None:
+            self.on_milestone(task)
+            return
         if self.on_update is not None:
             self.on_update(task)
 

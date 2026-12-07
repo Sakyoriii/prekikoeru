@@ -10,6 +10,7 @@ interface Props {
 export default function Modal({ size, onClose, children }: Props) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') onClose();
     };
     document.addEventListener('keydown', onKey);

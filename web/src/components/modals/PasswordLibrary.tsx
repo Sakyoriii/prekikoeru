@@ -19,6 +19,11 @@ interface Editing {
   note: string;
 }
 
+interface Draft {
+  secret: string;
+  note: string;
+}
+
 const SAMPLE: Row[] = [
   { pw: 'kikoeru2023', note: '常用', hits: 3, last: '', added: '2026-09-12' },
   { pw: 'RJ01098812', note: '', hits: 0, last: '', added: '2026-10-30' },
@@ -84,11 +89,36 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const [rows, setRows] = useState<Row[]>(live ? [] : SAMPLE);
-  const [draft, setDraft] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' } | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const editorRowRef = useRef<HTMLTableRowElement>(null);
+  const noticeTimer = useRef<number | null>(null);
+
+  const flash = useCallback((text: string) => {
+    setNotice(text);
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => {
+      noticeTimer.current = null;
+      setNotice(null);
+    }, 1800);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (editing || draft) {
+      editorRowRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [editing, draft]);
 
   const load = useCallback(async () => {
     if (!live) return;
@@ -106,7 +136,10 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
   }, [load]);
 
   const filtered = useMemo(() => {
-    const base = rows.filter((r) => r.pw.toLowerCase().includes(q.trim().toLowerCase()));
+    const kw = q.trim().toLowerCase();
+    const base = kw
+      ? rows.filter((r) => r.pw.toLowerCase().includes(kw) || r.note.toLowerCase().includes(kw))
+      : rows;
     if (sort === null) return base;
     const dir = sort.dir === 'asc' ? 1 : -1;
     return [...base].sort((a, b) => {
@@ -129,35 +162,47 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
 
   const openAdd = () => {
     setErr(null);
-    setDraft('');
+    setEditing(null);
+    setDraft({ secret: '', note: '' });
   };
 
   const commitDraft = async () => {
-    const secret = (draft ?? '').trim();
-    setDraft(null);
-    if (!secret) return;
+    if (!draft) return;
+    const secret = draft.secret.trim();
+    const note = draft.note.trim();
+    if (!secret) {
+      setErr('密码不能为空');
+      return;
+    }
+    setErr(null);
     if (!live) {
-      setRows((list) => [{ pw: secret, note: '', hits: 0, last: '', added: '今天' }, ...list]);
+      setRows((list) => [{ pw: secret, note, hits: 0, last: '', added: '今天' }, ...list]);
+      setDraft(null);
+      setSel(0);
       return;
     }
     try {
-      await api.addPassword(secret);
+      await api.addPassword(secret, note);
       await load();
+      setDraft(null);
+      setSel(0);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
 
-  const openEdit = () => {
-    const row = filtered[sel];
+  const openEdit = (target?: Row) => {
+    const row = target ?? filtered[sel];
     if (!row) return;
     setErr(null);
+    setDraft(null);
     setEditing({ row, secret: row.pw, note: row.note });
   };
 
   const saveEdit = async () => {
     if (!editing) return;
     const secret = editing.secret.trim();
+    const note = editing.note.trim();
     if (!secret) {
       setErr('密码不能为空');
       return;
@@ -165,7 +210,7 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
     setErr(null);
     if (!live) {
       setRows((list) =>
-        list.map((r) => (r.pw === editing.row.pw ? { ...r, pw: secret, note: editing.note } : r)),
+        list.map((r) => (r.pw === editing.row.pw ? { ...r, pw: secret, note } : r)),
       );
       setEditing(null);
       return;
@@ -173,7 +218,7 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
     try {
       await api.updatePassword(editing.row.id ?? editing.row.pw, {
         secret,
-        note: editing.note,
+        note,
       });
       await load();
       setEditing(null);
@@ -233,11 +278,16 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
         await api.addPassword(item.secret, item.note);
       }
       await load();
-      setErr(`已导入 ${parsed.length} 条。`);
+      flash(`已导入 ${parsed.length} 条`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     }
   };
+
+  const isEditingRow = (r: Row) =>
+    editing !== null && (editing.row.id ? editing.row.id === r.id : editing.row.pw === r.pw);
+
+  const selectedRow = filtered[sel];
 
   return (
     <>
@@ -249,52 +299,18 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
       </div>
 
       <div className="mbody pw-body" style={{ padding: '0 0 14px' }}>
-        {editing && (
-          <div className="pw-editor">
-            <b>编辑密码</b>
-            <div className="field">
-              <label>密码</label>
-              <input
-                autoFocus
-                value={editing.secret}
-                placeholder="粘贴或输入密码"
-                onChange={(e) => setEditing({ ...editing, secret: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void saveEdit();
-                  if (e.key === 'Escape') setEditing(null);
-                }}
-              />
-            </div>
-            <div className="field">
-              <label>备注</label>
-              <input
-                value={editing.note}
-                placeholder="可选"
-                onChange={(e) => setEditing({ ...editing, note: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void saveEdit();
-                  if (e.key === 'Escape') setEditing(null);
-                }}
-              />
-            </div>
-            <div className="pe-actions">
-              <button className="btn sm" onClick={() => setEditing(null)}>
-                取消
-              </button>
-              <button className="btn sm primary" onClick={() => void saveEdit()}>
-                保存
-              </button>
-            </div>
-          </div>
-        )}
-
         <div className="db-bar">
           <input
+            type="text"
             className="search"
-            placeholder="搜索密码…"
+            placeholder="搜索密码或备注…"
             value={q}
-            onChange={(e) => setQ(e.target.value)}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setSel(0);
+            }}
           />
+          {notice && <span className="db-notice">{notice}</span>}
           <span className="db-count">{rows.length} 条</span>
         </div>
 
@@ -314,39 +330,136 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
           </thead>
           <tbody>
             {draft !== null && (
-              <tr>
+              <tr ref={editorRowRef} className="pw-inline-row">
                 <td colSpan={5}>
-                  <input
-                    className="mono"
-                    autoFocus
-                    placeholder="输入密码后回车保存"
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onBlur={() => void commitDraft()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void commitDraft();
-                      if (e.key === 'Escape') setDraft(null);
-                    }}
-                    style={{ width: '100%', height: 26 }}
-                  />
+                  <div className="pw-inline">
+                    <span className="pw-tag">新增</span>
+                    <input
+                      type="text"
+                      className="pw-in mono"
+                      autoFocus
+                      placeholder="输入或粘贴密码"
+                      value={draft.secret}
+                      onChange={(e) => setDraft({ ...draft, secret: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void commitDraft();
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDraft(null);
+                          setErr(null);
+                        }
+                      }}
+                    />
+                    <input
+                      type="text"
+                      className="pw-in note"
+                      placeholder="备注（可选）"
+                      value={draft.note}
+                      onChange={(e) => setDraft({ ...draft, note: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void commitDraft();
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDraft(null);
+                          setErr(null);
+                        }
+                      }}
+                    />
+                    <div className="pw-inline-acts">
+                      <button
+                        className="btn sm"
+                        onClick={() => {
+                          setDraft(null);
+                          setErr(null);
+                        }}
+                      >
+                        取消
+                      </button>
+                      <button className="btn sm primary" onClick={() => void commitDraft()}>
+                        添加
+                      </button>
+                    </div>
+                  </div>
                 </td>
               </tr>
             )}
-            {filtered.map((r, i) => (
-              <tr
-                key={r.pw}
-                className={i === sel ? 'sel' : ''}
-                onClick={() => setSel(i)}
-                onDoubleClick={() => navigator.clipboard?.writeText(r.pw)}
-              >
-                <td className="mono" title={r.pw}>{r.pw}</td>
-                <td className="note" title={r.note}>{r.note}</td>
-                <td>{r.hits}</td>
-                <td>{fmtLast(r.last)}</td>
-                <td>{r.added}</td>
-              </tr>
-            ))}
-            {filtered.length === 0 && (
+            {filtered.map((r, i) =>
+              isEditingRow(r) && editing ? (
+                <tr key={r.id ?? r.pw} ref={editorRowRef} className="pw-inline-row">
+                  <td colSpan={5}>
+                    <div className="pw-inline">
+                      <span className="pw-tag">编辑</span>
+                      <input
+                        type="text"
+                        className="pw-in mono"
+                        autoFocus
+                        placeholder="输入或粘贴密码"
+                        value={editing.secret}
+                        onChange={(e) => setEditing({ ...editing, secret: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void saveEdit();
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditing(null);
+                            setErr(null);
+                          }
+                        }}
+                      />
+                      <input
+                        type="text"
+                        className="pw-in note"
+                        placeholder="备注（可选）"
+                        value={editing.note}
+                        onChange={(e) => setEditing({ ...editing, note: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void saveEdit();
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditing(null);
+                            setErr(null);
+                          }
+                        }}
+                      />
+                      <div className="pw-inline-acts">
+                        <button
+                          className="btn sm"
+                          onClick={() => {
+                            setEditing(null);
+                            setErr(null);
+                          }}
+                        >
+                          取消
+                        </button>
+                        <button className="btn sm primary" onClick={() => void saveEdit()}>
+                          保存
+                        </button>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                <tr
+                  key={r.id ?? r.pw}
+                  className={i === sel ? 'sel' : ''}
+                  onClick={() => setSel(i)}
+                  onDoubleClick={() => {
+                    void navigator.clipboard?.writeText(r.pw);
+                    flash('已复制密码');
+                  }}
+                >
+                  <td className="mono" title={r.pw}>{r.pw}</td>
+                  <td className="note" title={r.note}>{r.note || <span className="pw-dash">—</span>}</td>
+                  <td>{r.hits}</td>
+                  <td>{fmtLast(r.last)}</td>
+                  <td>{r.added}</td>
+                </tr>
+              ),
+            )}
+            {filtered.length === 0 && draft === null && (
               <tr>
                 <td colSpan={5} style={{ height: 60, textAlign: 'center', color: '#6b7480' }}>
                   {q ? '没有匹配的密码' : '还没有保存的密码'}
@@ -356,10 +469,10 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
           </tbody>
         </table>
 
-        {err && <p style={{ margin: '8px 14px 0', fontSize: 12, color: '#cf222e' }}>{err}</p>}
+        {err && <div className="pw-err">{err}</div>}
 
         <p className="db-note">
-          密码以明文保存在本地文件，界面上不做遮罩；只有实际用库里的密码解压成功才计一次命中。
+          密码以明文保存在本地文件，双击行可复制；只有实际用库里的密码解压成功才计一次命中。
         </p>
       </div>
 
@@ -367,10 +480,10 @@ export default function PasswordLibrary({ onClose, live }: { onClose: () => void
         <button className="btn sm" onClick={openAdd}>
           ＋ 添加
         </button>
-        <button className="btn sm" onClick={openEdit}>
+        <button className="btn sm" disabled={!selectedRow} onClick={() => openEdit()}>
           编辑
         </button>
-        <button className="btn sm" onClick={() => void removeOne()}>
+        <button className="btn sm" disabled={!selectedRow} onClick={() => void removeOne()}>
           删除
         </button>
         <button className="btn sm" onClick={() => fileInput.current?.click()}>

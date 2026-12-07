@@ -113,6 +113,35 @@ def test_service_maps_state_events_and_throttles_progress():
     assert service.bus.last_seq == before + 2
 
 
+def test_service_progress_bypasses_throttle_on_phase_change_or_force():
+    service = EngineService(_runtime())
+    task = Task(
+        source=Path("a.zip"),
+        name="RJ01000003_a.zip",
+        status=TaskStatus.PROBING,
+        stage=Stage.PROBE,
+        progress=0.01,
+    )
+    service.handle_event(TaskEvent(kind="progress", task=task))
+    seq_after_probe = service.bus.last_seq
+
+    # 紧接着在 100ms 内切换到 EXTRACT (3%)：必须绕过节流立即推送，不让 UI 停在 1%
+    task.status = TaskStatus.EXTRACTING
+    task.stage = Stage.EXTRACT
+    task.progress = 0.03
+    service.handle_event(TaskEvent(kind="progress", task=task))
+    assert service.bus.last_seq == seq_after_probe + 1
+
+    # 同阶段内 force=True（例如「等待并发槽」提示）也必须立即推送
+    task.current_file = "等待并发槽"
+    service.handle_event(TaskEvent(kind="progress", task=task, data={"force": True}))
+    assert service.bus.last_seq == seq_after_probe + 2
+
+    # 同阶段内无 force 的连续普通进度依然被 100ms 节流
+    service.handle_event(TaskEvent(kind="progress", task=task))
+    assert service.bus.last_seq == seq_after_probe + 2
+
+
 def test_snapshot_contains_state_and_settings():
     service = EngineService(_runtime())
     task = Task(source=Path("a.zip"), name="RJ01000002_b.zip")

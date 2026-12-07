@@ -586,6 +586,66 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(task.output_root.name, "补号作品 [RJ01741442]")
         self.assertTrue((task.output_root / "a.txt").exists())
 
+    def test_progress_zero_does_not_throttle_following_heartbeat_percent(self):
+        from prekikoeru.infra.sevenzip.progress import ExtractProgress
+
+        pipeline = Pipeline(FakeSevenZip(make_info(("a.bin", 100))), self.config)
+        seen = []
+        pipeline.on_update = lambda t: seen.append(round(t.progress * 100, 1))
+        task = Task(source=Path("a.zip"), progress=0.03)
+        cb = pipeline._extract_progress_callback(task)
+
+        # 7z 刚启动吐 0% 不应刷新节流计时器；紧接着到来的心跳 40% 必须立刻生效
+        cb(ExtractProgress(percent=0, current_file="a.bin"))
+        cb(ExtractProgress(percent=40, current_file=None, speed_bps=1024 * 1024))
+
+        self.assertEqual(seen, [32.2])
+        self.assertEqual(task.current_file, "a.bin")
+        self.assertEqual(task.speed_bps, 1024 * 1024)
+
+    def test_probe_password_attempts_and_gate_wait_emit_status_milestones(self):
+        import time
+        from prekikoeru.app.scheduling import ExtractionGate
+
+        info = make_info(("a.bin", 10, True))
+        fake = FakeSevenZip(info, header_encrypted=True)
+        gate = ExtractionGate(st_limit=2, io_limit=2)
+        milestones = []
+
+        pipeline = Pipeline(
+            fake,
+            self.config,
+            password_context=PasswordContext(temp=TemporaryPasswordStore(["bad", "good"])),
+            on_milestone=lambda t: milestones.append(
+                (t.status, t.stage, t.current_file, round(t.progress, 3))
+            ),
+            gate=gate,
+        )
+        task = Task(source=Path("enc.7z"))
+
+        def hold_mt():
+            with gate.hold("mt"):
+                time.sleep(0.15)
+
+        blocker = threading.Thread(target=hold_mt)
+        blocker.start()
+        time.sleep(0.02)
+        pipeline.run(task, threading.Event())
+        blocker.join()
+
+        self.assertEqual(task.status, TaskStatus.DONE)
+        self.assertTrue(
+            any(stage == Stage.PROBE and cur and cur.startswith("试密码 ") for _, stage, cur, _ in milestones)
+        )
+        self.assertTrue(
+            any(status == TaskStatus.EXTRACTING and stage == Stage.EXTRACT and pct == 0.03 for status, stage, _, pct in milestones)
+        )
+        self.assertTrue(
+            any(cur == "等待并发槽" for _, _, cur, _ in milestones)
+        )
+        # _probe 已命中的密码应优先交给 ExtractStage，不再把 bad 重新试一遍
+        self.assertEqual(fake.extract_calls[0]["password"], "good")
+
 
 if __name__ == "__main__":
     unittest.main()

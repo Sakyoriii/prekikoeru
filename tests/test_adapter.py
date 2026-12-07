@@ -418,7 +418,8 @@ class SevenZipPrepareTest(unittest.TestCase):
         client = SevenZip(Path("7z.exe"), runner=runner)
         with client.prepare(self.dir / "arc.part01.rar") as prepared:
             self.assertIsNotNone(prepared.temp_dir)
-            self.assertEqual(prepared.temp_dir.parent, Path(tempfile.gettempdir()))
+            self.assertEqual(prepared.temp_dir.parent, self.dir)
+            self.assertTrue(prepared.temp_dir.name.startswith(".pkvol-rar-"))
             self.assertTrue(prepared.path.name.endswith(".part01.rar"))
             self.assertEqual(prepared.info.path, self.dir / "arc.part01.rar")
             temp_dir = prepared.temp_dir
@@ -455,12 +456,44 @@ class SevenZipPrepareTest(unittest.TestCase):
         prepared = client.prepare(main)
         self.assertEqual(prepared.path.name, "1919.zip")
         self.assertIsNotNone(prepared.temp_dir)
+        self.assertEqual(prepared.temp_dir.parent, self.dir)
+        self.assertTrue(prepared.temp_dir.name.startswith(".pkvol-obf-"))
         self.assertTrue((prepared.temp_dir / "1919.z01").exists())
         self.assertTrue((prepared.temp_dir / "1919.z02").exists())
         self.assertTrue((prepared.temp_dir / "1919.zip").exists())
         self.assertTrue(runner.calls[0][-1].endswith("1919.zip"))
         temp_dir = prepared.temp_dir
         prepared.close()
+        self.assertFalse(temp_dir.exists())
+
+    def test_prepare_with_passwords_materializes_obfuscated_volumes_only_once(self):
+        (self.dir / "1919.701").write_bytes(b"PK\x07\x08payload")
+        (self.dir / "1919.702").write_bytes(b"payload2")
+        main = self.dir / "1919.7删z"
+        main.write_bytes(b"payload3")
+        runner = SequenceRunner(
+            [
+                ProcessResult(2, stderr="Wrong password"),
+                ProcessResult(2, stderr="Wrong password"),
+                ProcessResult(0, stdout=LISTING),
+            ]
+        )
+        client = SevenZip(Path("7z.exe"), runner=runner)
+        seen_attempts = []
+        prepared, matched = client.prepare_with_passwords(
+            main,
+            [None, "bad", "good"],
+            on_attempt=lambda idx, total, pw: seen_attempts.append((idx, total, pw)),
+        )
+        try:
+            self.assertEqual(matched, "good")
+            self.assertEqual(seen_attempts, [(1, 3, None), (2, 3, "bad"), (3, 3, "good")])
+            # 三次 list 调用必须复用同一个临时物化目录，不重复建目录或复制分卷
+            self.assertEqual(len({call[-1] for call in runner.calls}), 1)
+            self.assertEqual(prepared.temp_dir.parent, self.dir)
+            temp_dir = prepared.temp_dir
+        finally:
+            prepared.close()
         self.assertFalse(temp_dir.exists())
 
     def test_mixed_obfuscated_zip_volumes_materialized_to_zip_001_006(self):
