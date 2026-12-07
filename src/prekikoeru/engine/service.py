@@ -195,14 +195,31 @@ class EngineService:
             for t in tasks
         )
         queued = any(t.status == TaskStatus.QUEUED for t in tasks)
-        paused = bool(manager is not None and getattr(manager, "is_paused", lambda: False)())
-        state = "paused" if paused else ("running" if running else "idle")
+        raw_paused = bool(
+            manager is not None and getattr(manager, "is_paused", lambda: False)()
+        )
+        auto_paused = bool(
+            manager is not None and getattr(manager, "is_auto_paused", lambda: False)()
+        )
+        workers_alive = bool(
+            manager is not None and getattr(manager, "has_workers", lambda: False)()
+        )
+        manual_paused = raw_paused and not auto_paused
+
+        # 批次结束自动暂停（auto_paused）不对外暴露成 paused，确保全完成后按钮回到「开始」；
+        # 只要已启动 worker 且仍有排队/在途任务且未手动暂停，保持 running 避免任务衔接抖动。
+        if manual_paused:
+            state = "paused"
+        elif running or (queued and workers_alive and not raw_paused):
+            state = "running"
+        else:
+            state = "idle"
         limiter = getattr(self.runtime, "limiter", None)
         return {
             "id": self.session_id,
             "state": state,
             "startedAt": self.started_at.isoformat(timespec="seconds"),
-            "elapsedSec": int(self._clock(paused, running, queued)),
+            "elapsedSec": int(self._clock(raw_paused, running, queued)),
             "lastSeq": self.bus.last_seq,
             # V2.1：前端状态栏/详情用它显示「N 并行 / 7z active/M」
             "concurrency": {
@@ -441,6 +458,7 @@ class EngineService:
                 with self._lock:
                     self._tasks.pop(task_id, None)
                 self.bus.publish("task.removed", taskId=task_id)
+                self.bus.publish("session", session=self.session())
             return removed
         # NEEDS_PASSWORD / NEEDS_ATTENTION / INTERRUPTED 不是 is_terminal()，
         # 但 Web 的“删除/丢弃”必须能把它们清掉，否则会永远卡在列表里。
@@ -454,6 +472,7 @@ class EngineService:
             with self._lock:
                 self._tasks.pop(task_id, None)
             self.bus.publish("task.removed", taskId=task_id)
+            self.bus.publish("session", session=self.session())
         return removed
 
     def clear_tasks(
@@ -527,6 +546,7 @@ class EngineService:
                 for task_id in targets:
                     self._tasks.pop(task_id, None)
             self.bus.publish("tasks.cleared", removed=removed)
+            self.bus.publish("session", session=self.session())
         return removed
 
     def pause(self) -> Dict[str, Any]:
@@ -542,6 +562,21 @@ class EngineService:
         manager.resume()
         self.bus.publish("session", session=self.session())
         return self.session()
+
+    def retry_all(self) -> Dict[str, Any]:
+        """一键重启所有未完成/已停止的可重启任务并启动队列。"""
+        manager = self._manager()
+        requeued = manager.retry_all()
+        if requeued:
+            self._clocked = True
+            manager.start()
+            manager.resume()
+        session = self.session()
+        self.bus.publish("session", session=session)
+        return {
+            "requeued": [task.id for task in requeued],
+            "session": session,
+        }
 
     def resume(self) -> Dict[str, Any]:
         self._manager().resume()

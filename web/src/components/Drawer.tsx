@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { PILL, PK_NO_MATCH, ST, fmt, fmtSpeed, rollup, stepsFor } from '../lib';
+import { PILL, PK_NO_MATCH, ST, fmt, fmtSpeed, isInterrupted, rollup, stepsFor } from '../lib';
 import { api, type TaskDetailDto } from '../api';
 import type { Task } from '../types';
 
@@ -79,7 +79,7 @@ export default function Drawer({ task, live, onClose, onPrimary, onReveal, onDel
       : r.state === 'password'
         ? '补充密码'
         : r.state === 'attention'
-          ? detail?.state === 'interrupted'
+          ? detail?.state === 'interrupted' || isInterrupted(task)
             ? '恢复'
             : task.errorCode === PK_NO_MATCH
               ? '补 RJ'
@@ -125,7 +125,8 @@ export default function Drawer({ task, live, onClose, onPrimary, onReveal, onDel
             {st.label}
           </span>
           <span className="dr-meta">
-            {task.t} · {fmt(task.size)}
+            {task.t}
+            {task.size > 0 ? ` · ${fmt(task.size)}` : ''}
             {task.speedMbps > 0 ? ` · 写入 ${fmtSpeed(task.speedMbps)}` : ''}
             {task.kids.length ? ` · ${task.kids.length} 个子包` : ''}
           </span>

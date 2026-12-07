@@ -26,7 +26,9 @@ _MAGIC_KINDS = (
     (b"PK\x03\x04", "zip"),
     (b"PK\x05\x06", "zip"),
     (b"PK\x07\x08", "zip"),
+    (b"Rar!\x1a\x07", "rar"),
 )
+_OBFUSCATED_EXT_TOKENS = frozenset({"z", "zi", "zip", "zp", "7", "7z", "r", "ra", "rar"})
 
 # 改名分卷的启发式下限：太小/等大的普通文件不参与猜测。
 RENAMED_VOLUME_MIN_BYTES = 8 * 1024 * 1024
@@ -155,6 +157,92 @@ def _read_rename_script(path: Path) -> Dict[str, str]:
     return mapping
 
 
+def _looks_like_obfuscated_ext(mid: str) -> bool:
+    """判断分卷中间后缀是否像被混淆/截断的压缩扩展名（如 z / z i p / z删ip / 7删z）。"""
+    text = mid.strip()
+    if not text or len(text) > 24:
+        return False
+    alnum = "".join(ch for ch in text.lower() if ch.isascii() and ch.isalnum())
+    if alnum in _OBFUSCATED_EXT_TOKENS:
+        return True
+    return len(alnum) <= 10 and alnum.startswith(("zip", "7z", "rar"))
+
+
+def _split_numeric_volume(name: str) -> Optional[Tuple[str, str, int]]:
+    """把 ``base.mid.001`` 或 ``base.001`` 拆成 (base, mid, num)。"""
+    match = _NUMERIC.match(name)
+    if not match:
+        return None
+    stem = match.group("stem")
+    num = int(match.group("num"))
+    if "." in stem:
+        base, mid = stem.rsplit(".", 1)
+        if _looks_like_obfuscated_ext(mid):
+            return base, mid, num
+    return stem, "", num
+
+
+def _detect_obfuscated_numeric_volumes(
+    files: Sequence[Path],
+    target: Path,
+) -> Optional[RenamedVolumeSet]:
+    """识别带连续数字卷号但中间后缀被混淆或不一致的分卷。
+
+    典型场景：
+    - ``114514.z.001``–``114514.z.005`` + ``114514.z i p.006``
+    - ``foo.z删ip.001``–``foo.z删ip.003`` / ``foo.7删z.001``–``foo.7删z.002``
+    - ``foo.zip.001`` + ``foo.z i p.002``
+    """
+    parsed_target = _split_numeric_volume(target.name)
+    if parsed_target is None:
+        return None
+    target_base, _target_mid, _target_num = parsed_target
+    base_key = target_base.lower()
+
+    by_num: Dict[int, Tuple[Path, str]] = {}
+    for path in files:
+        parsed = _split_numeric_volume(path.name)
+        if parsed is None:
+            continue
+        base, mid, num = parsed
+        if base.lower() != base_key:
+            continue
+        if num in by_num:
+            # 同一 base 存在重复卷号（例如同时有 .7z.001 和 .zip.001），拒绝合并
+            return None
+        by_num[num] = (path, mid)
+
+    if len(by_num) < 2:
+        return None
+    numbers = sorted(by_num)
+    if numbers != list(range(1, len(numbers) + 1)):
+        return None
+    members = tuple(by_num[n][0] for n in numbers)
+    if target not in members:
+        return None
+    # 纯裸数字分卷（foo.001/foo.002）交由 7z 原生处理，不建临时硬链接。
+    if all(by_num[n][1] == "" for n in numbers):
+        return None
+
+    kind = archive_magic_kind(members[0])
+    if kind not in {"7z", "zip", "rar"}:
+        return None
+
+    canonical = tuple(f"{target_base}.{kind}.{num:03d}" for num in numbers)
+    # 全部成员已是规范分卷名（如 foo.zip.001..006）时无需物化。
+    if all(member.name.lower() == canon.lower() for member, canon in zip(members, canonical)):
+        return None
+
+    try:
+        sizes = [member.stat().st_size for member in members]
+    except OSError:
+        return None
+    if min(sizes) <= 0 or sizes[-1] > sizes[0] or len(set(sizes[:-1])) != 1:
+        return None
+
+    return RenamedVolumeSet("obfuscated_numeric", members[0], members, canonical)
+
+
 def detect_renamed_volume_set(
     files: Sequence[Path],
     target: Path,
@@ -163,55 +251,67 @@ def detect_renamed_volume_set(
 ) -> Optional[RenamedVolumeSet]:
     """识别“改名分卷”并给出规范名方案。
 
-    优先读同目录 .bat 的 ren 映射；没有时退化为
+    优先读同目录 .bat 的 ren 映射；其次识别带连续数字卷号但中间后缀被混淆/不一致的
+    分卷（如 .z.001–.005 + .z i p.006）；最后退化为
     “唯一带 7z/zip 魔数的成员 = 第一卷，其余按大小降序，除最后一卷外等大”。
     只返回方案，不物化、不改名；无法确定顺序时返回 None（调用方不应猜）。
     """
     target = Path(target)
-    if not target.is_file() or is_known_volume_name(target.name):
+    if not target.is_file():
         return None
     files = [Path(path) for path in files if Path(path).is_file()]
     if target not in files:
         return None
 
-    # 1) .bat 改名表（uploader 写的，最可靠）
-    for script in sorted(path for path in files if path.suffix.lower() == ".bat"):
-        mapping = _read_rename_script(script)
-        if not mapping:
-            continue
-        chosen: Dict[str, Path] = {}
-        for path in files:
-            key = path.suffix.lower().lstrip(".")
-            if key in mapping and path.stem.lower() == target.stem.lower():
-                chosen[key] = path
-        target_key = target.suffix.lower().lstrip(".")
-        if len(chosen) < 2 or target_key not in chosen:
-            continue
-        numbered = []
-        for key, destination in mapping.items():
-            if key not in chosen:
-                continue
-            match = re.match(r"^(7z|zip|rar)(?:\.(\d{3}))?$", destination, re.IGNORECASE)
-            if not match or match.group(2) is None:
-                continue
-            kind = match.group(1).lower()
-            number = int(match.group(2))
-            source = chosen[key]
-            numbered.append((number, source, f"{source.stem}.{kind}.{number:03d}"))
-        if len(numbered) < 2:
-            continue
-        numbered.sort(key=lambda item: item[0])
-        numbers = [item[0] for item in numbered]
-        # 7z 只认从 .001 开始、连续编号的卷；缺号/错号交给普通探测报缺卷。
-        if numbers != list(range(1, len(numbers) + 1)):
-            continue
-        members = tuple(item[1] for item in numbered)
-        canonical = tuple(item[2] for item in numbered)
-        if target not in members or len(set(canonical)) != len(canonical):
-            continue
-        return RenamedVolumeSet("bat", members[0], members, canonical)
+    known = is_known_volume_name(target.name)
 
-    # 2) 魔数 + 大小启发式
+    # 1) .bat 改名表（uploader 写的，最可靠）
+    if not known:
+        for script in sorted(path for path in files if path.suffix.lower() == ".bat"):
+            mapping = _read_rename_script(script)
+            if not mapping:
+                continue
+            chosen: Dict[str, Path] = {}
+            for path in files:
+                key = path.suffix.lower().lstrip(".")
+                if key in mapping and path.stem.lower() == target.stem.lower():
+                    chosen[key] = path
+            target_key = target.suffix.lower().lstrip(".")
+            if len(chosen) < 2 or target_key not in chosen:
+                continue
+            numbered = []
+            for key, destination in mapping.items():
+                if key not in chosen:
+                    continue
+                match = re.match(r"^(7z|zip|rar)(?:\.(\d{3}))?$", destination, re.IGNORECASE)
+                if not match or match.group(2) is None:
+                    continue
+                kind = match.group(1).lower()
+                number = int(match.group(2))
+                source = chosen[key]
+                numbered.append((number, source, f"{source.stem}.{kind}.{number:03d}"))
+            if len(numbered) < 2:
+                continue
+            numbered.sort(key=lambda item: item[0])
+            numbers = [item[0] for item in numbered]
+            # 7z 只认从 .001 开始、连续编号的卷；缺号/错号交给普通探测报缺卷。
+            if numbers != list(range(1, len(numbers) + 1)):
+                continue
+            members = tuple(item[1] for item in numbered)
+            canonical = tuple(item[2] for item in numbered)
+            if target not in members or len(set(canonical)) != len(canonical):
+                continue
+            return RenamedVolumeSet("bat", members[0], members, canonical)
+
+    # 2) 中间后缀被混淆/混杂的数字分卷（如 .z.001–005 + .z i p.006）
+    obfuscated = _detect_obfuscated_numeric_volumes(files, target)
+    if obfuscated is not None:
+        return obfuscated
+
+    if known:
+        return None
+
+    # 3) 魔数 + 大小启发式
     groups: Dict[str, list] = {}
     for path in files:
         if _RENAMED_SUFFIX.match(path.suffix):

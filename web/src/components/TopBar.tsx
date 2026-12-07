@@ -6,8 +6,9 @@ interface Props {
   subtitle: string;
   counts: StateCounts;
   pendingPasswords: number;
-  running: boolean;
-  paused: boolean;
+  runLabel: string;
+  runTitle?: string;
+  runDisabled?: boolean;
   onAddFiles: () => void;
   onAddFolder: () => void;
   onOpenOutput: () => void;
@@ -213,8 +214,13 @@ export default function TopBar(props: Props) {
         </svg>
       </button>
 
-      <button className="btn primary" onClick={props.onToggleRun}>
-        {props.running ? '暂停' : props.paused ? '继续' : '开始'}
+      <button
+        className="btn primary"
+        title={props.runTitle}
+        disabled={props.runDisabled}
+        onClick={props.onToggleRun}
+      >
+        {props.runLabel}
       </button>
     </header>
   );

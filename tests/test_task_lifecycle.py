@@ -512,3 +512,266 @@ def test_shutdown_preserves_actionable_and_parent_chain_across_restart(tmp_path)
     }
 
 
+def test_queued_task_reports_real_disk_size_including_volumes(tmp_path):
+    from prekikoeru.engine.serialize import task_dict
+
+    manager = make_manager(tmp_path)
+    vol_dir = tmp_path / "split"
+    vol_dir.mkdir()
+    parts = []
+    for idx in range(1, 6):
+        p = vol_dir / f"114514.z.{idx:03d}"
+        p.write_bytes((b"PK\x03\x04" if idx == 1 else b"\x00\x00\x00\x00") + b"a" * 96)
+        parts.append(p)
+    last = vol_dir / "114514.z i p.006"
+    last.write_bytes(b"b" * 40)
+    parts.append(last)
+
+    tasks = manager.submit_many(parts)
+    assert len(tasks) == 1
+    task = tasks[0]
+    assert task.source.name == "114514.z.001"
+    expected_bytes = 5 * 100 + 40
+    assert task.source_size == expected_bytes
+    assert task_dict(task)["sizeBytes"] == expected_bytes
+
+    # 持久化到 state.db 后重新读取仍保留真实大小
+    reloaded = manager.store.get_task(task.id)
+    assert reloaded is not None
+    assert reloaded.source_size == expected_bytes
+    assert task_dict(reloaded)["sizeBytes"] == expected_bytes
+
+
+def test_retry_parent_retries_all_failed_and_unfinished_children_preserving_merge_into(tmp_path):
+    store = TaskStore(tmp_path / "state.db")
+    ran = []
+
+    def execute(task: Task, cancel: threading.Event) -> None:
+        ran.append((task.id, task.merge_into))
+        task.status = TaskStatus.DONE
+
+    manager = TaskManager(store, execute, max_workers=1, skip_processed=False)
+
+    parent_src = tmp_path / "outer.zip"
+    parent_src.write_bytes(b"outer")
+    out_dir = tmp_path / "out_outer"
+    out_dir.mkdir()
+    c_done_src = out_dir / "c_done.zip"
+    c_fail1_src = out_dir / "c_fail1.zip"
+    c_fail2_src = out_dir / "c_fail2.zip"
+    gc_fail_src = out_dir / "gc_fail.zip"
+    for p in (c_done_src, c_fail1_src, c_fail2_src, gc_fail_src):
+        p.write_bytes(b"child")
+
+    parent = Task(source=parent_src, id="p1", status=TaskStatus.DONE, output_root=out_dir)
+    c_done = Task(source=c_done_src, id="c_done", parent_id="p1", status=TaskStatus.DONE, output_root=out_dir)
+    c_fail1 = Task(source=c_fail1_src, id="c_fail1", parent_id="p1", status=TaskStatus.FAILED, merge_into=out_dir)
+    c_fail2 = Task(source=c_fail2_src, id="c_fail2", parent_id="p1", status=TaskStatus.SKIPPED, merge_into=out_dir)
+    gc_fail = Task(source=gc_fail_src, id="gc_fail", parent_id="c_done", status=TaskStatus.INTERRUPTED, merge_into=out_dir)
+
+    for item in (parent, c_done, c_fail1, c_fail2, gc_fail):
+        store.upsert_task(item)
+
+    manager.start()
+    try:
+        assert manager.retry("p1")
+        assert manager.wait_idle(timeout=3)
+    finally:
+        manager.shutdown(wait=False)
+
+    ran_ids = [tid for tid, _ in ran]
+    assert set(ran_ids) == {"c_fail1", "c_fail2", "gc_fail"}
+    assert "p1" not in ran_ids
+    assert "c_done" not in ran_ids
+    # 每个子包重试后都保留了 merge_into
+    for _, merge_into in ran:
+        assert merge_into == out_dir
+    for tid in ("c_fail1", "c_fail2", "gc_fail"):
+        assert store.get_task(tid).status is TaskStatus.DONE
+
+
+def test_retry_parent_falls_back_to_parent_when_children_deleted(tmp_path):
+    store = TaskStore(tmp_path / "state.db")
+    ran = []
+
+    def execute(task: Task, cancel: threading.Event) -> None:
+        ran.append(task.id)
+        task.status = TaskStatus.DONE
+
+    manager = TaskManager(store, execute, max_workers=1, skip_processed=False)
+    parent_src = tmp_path / "outer.zip"
+    parent_src.write_bytes(b"outer")
+    parent = Task(source=parent_src, id="p1", status=TaskStatus.DONE)
+    missing_child = Task(
+        source=tmp_path / "deleted_dir" / "child.zip",
+        id="c1",
+        parent_id="p1",
+        status=TaskStatus.FAILED,
+    )
+    store.upsert_task(parent)
+    store.upsert_task(missing_child)
+
+    manager.start()
+    try:
+        assert manager.retry("p1")
+        assert manager.wait_idle(timeout=3)
+    finally:
+        manager.shutdown(wait=False)
+
+    assert ran == ["p1"]
+
+
+def test_session_returns_idle_after_batch_auto_pause_and_manual_pause_drain(tmp_path):
+    store = TaskStore(tmp_path / "state.db")
+    gate = threading.Event()
+    started = threading.Event()
+
+    def execute(task: Task, cancel: threading.Event) -> None:
+        started.set()
+        gate.wait(timeout=3)
+        task.status = TaskStatus.DONE
+
+    manager = TaskManager(store, execute, max_workers=1, skip_processed=False)
+    runtime = SimpleNamespace(manager=manager, store=store, library=None, limiter=None)
+    service = EngineService(runtime).attach()
+
+    first = tmp_path / "first.zip"
+    first.write_bytes(b"x")
+    service.add_tasks([str(first)])
+    assert service.session()["state"] == "idle"
+
+    service.start()
+    assert started.wait(timeout=3)
+    assert service.session()["state"] == "running"
+
+    # 柔和暂停：在最后一个任务仍在跑时进入 paused，任务一结束即回到 idle
+    service.pause()
+    assert service.session()["state"] == "paused"
+    gate.set()
+
+    deadline = time.time() + 3
+    while time.time() < deadline and service.session()["state"] != "idle":
+        time.sleep(0.02)
+    assert service.session()["state"] == "idle"
+    assert manager.is_auto_paused()
+    manager.shutdown(wait=False)
+
+
+def test_retry_all_requeues_stopped_failed_and_password_tasks_only(tmp_path):
+    store = TaskStore(tmp_path / "state.db")
+    ran = []
+
+    def execute(task: Task, cancel: threading.Event) -> None:
+        ran.append((task.id, task.merge_into))
+        task.status = TaskStatus.DONE
+
+    manager = TaskManager(store, execute, max_workers=1, skip_processed=False)
+    out_dir = tmp_path / "parent_out"
+    out_dir.mkdir()
+
+    def make_file(name: str) -> Path:
+        p = tmp_path / name
+        p.write_bytes(b"payload")
+        return p
+
+    t_done = Task(source=make_file("done.zip"), id="t_done", status=TaskStatus.DONE)
+    t_hist = Task(
+        source=make_file("hist.zip"),
+        id="t_hist",
+        status=TaskStatus.SKIPPED,
+        error=TaskError(code="PK-0001", message="已处理过"),
+    )
+    t_rj = Task(
+        source=make_file("norj.zip"),
+        id="t_rj",
+        status=TaskStatus.NEEDS_ATTENTION,
+        error=TaskError(code="PK-2003", message="未匹配"),
+    )
+    t_fail = Task(source=make_file("fail.zip"), id="t_fail", status=TaskStatus.FAILED)
+    t_int = Task(
+        source=make_file("int.zip"),
+        id="t_int",
+        status=TaskStatus.INTERRUPTED,
+        error=TaskError(code="PK-0003", message="中断"),
+    )
+    t_cancel = Task(source=make_file("cancel.zip"), id="t_cancel", status=TaskStatus.CANCELLED)
+    t_skip = Task(
+        source=make_file("skip.zip"),
+        id="t_skip",
+        status=TaskStatus.SKIPPED,
+        error=TaskError(code="PK-0002", message="用户跳过"),
+    )
+    t_pw = Task(
+        source=make_file("pw.zip"),
+        id="t_pw",
+        status=TaskStatus.NEEDS_PASSWORD,
+        error=TaskError(code="PK-1102", message="缺密码"),
+    )
+    t_net = Task(
+        source=make_file("net.zip"),
+        id="t_net",
+        status=TaskStatus.NEEDS_ATTENTION,
+        error=TaskError(code="PK-2001", message="网络失败"),
+    )
+    t_parent = Task(
+        source=make_file("parent.zip"),
+        id="t_parent",
+        status=TaskStatus.DONE,
+        output_root=out_dir,
+    )
+    c_pw_src = out_dir / "child_pw.zip"
+    c_pw_src.write_bytes(b"child")
+    t_child_pw = Task(
+        source=c_pw_src,
+        id="t_child_pw",
+        parent_id="t_parent",
+        status=TaskStatus.NEEDS_PASSWORD,
+        merge_into=out_dir,
+    )
+    for item in (
+        t_done,
+        t_hist,
+        t_rj,
+        t_fail,
+        t_int,
+        t_cancel,
+        t_skip,
+        t_pw,
+        t_net,
+        t_parent,
+        t_child_pw,
+    ):
+        store.upsert_task(item)
+
+    manager.start()
+    try:
+        requeued = manager.retry_all()
+        assert {t.id for t in requeued} == {
+            "t_fail",
+            "t_int",
+            "t_cancel",
+            "t_skip",
+            "t_pw",
+            "t_net",
+            "t_child_pw",
+        }
+        assert manager.wait_idle(timeout=3)
+    finally:
+        manager.shutdown(wait=False)
+
+    ran_map = dict(ran)
+    assert set(ran_map) == {
+        "t_fail",
+        "t_int",
+        "t_cancel",
+        "t_skip",
+        "t_pw",
+        "t_net",
+        "t_child_pw",
+    }
+    assert ran_map["t_child_pw"] == out_dir
+    assert store.get_task("t_done").status is TaskStatus.DONE
+    assert store.get_task("t_hist").status is TaskStatus.SKIPPED
+    assert store.get_task("t_rj").status is TaskStatus.NEEDS_ATTENTION
+
+

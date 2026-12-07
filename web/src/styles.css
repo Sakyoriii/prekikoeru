@@ -42,7 +42,7 @@ body{
   color:var(--text);font:13px/1 inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
 .btn:hover{background:#f6f8fa;border-color:#d3d8e0}
 .btn.primary{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:600;padding:0 18px}
-.btn.primary:hover{background:#1a63d6}
+.btn.primary:hover:not(:disabled){background:#1a63d6}
 
 /* ---------- filter row ---------- */
 .filters{

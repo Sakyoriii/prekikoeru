@@ -463,6 +463,42 @@ class SevenZipPrepareTest(unittest.TestCase):
         prepared.close()
         self.assertFalse(temp_dir.exists())
 
+    def test_mixed_obfuscated_zip_volumes_materialized_to_zip_001_006(self):
+        for idx in range(1, 6):
+            (self.dir / f"114514.z.{idx:03d}").write_bytes(
+                (b"PK\x03\x04" if idx == 1 else b"\x00\x00\x00\x00") + b"x" * 60
+            )
+        (self.dir / "114514.z i p.006").write_bytes(b"y" * 20)
+        runner = SequenceRunner([ProcessResult(0, stdout=SPLIT_LISTING)])
+        client = SevenZip(Path("7z.exe"), runner=runner)
+        with client.prepare(self.dir / "114514.z.001") as prepared:
+            self.assertEqual(prepared.path.name, "114514.zip.001")
+            self.assertIsNotNone(prepared.temp_dir)
+            self.assertEqual(prepared.temp_dir.parent, self.dir)
+            for idx in range(1, 7):
+                self.assertTrue((prepared.temp_dir / f"114514.zip.{idx:03d}").exists())
+            self.assertTrue(runner.calls[0][-1].endswith("114514.zip.001"))
+            temp_dir = prepared.temp_dir
+        self.assertFalse(temp_dir.exists())
+
+    def test_list_stdout_unexpected_end_is_volume_incomplete_not_password(self):
+        archive = self.dir / "broken.z.001"
+        archive.write_bytes(b"PK\x03\x04" + b"x" * 20)
+        stdout = (
+            "Listing archive: broken.z.001\n\n"
+            "--\n"
+            "Path = broken.z\n"
+            "Type = zip\n"
+            "ERRORS:\n"
+            "Unexpected end of archive\n"
+            "Physical Size = 100\n"
+        )
+        runner = SequenceRunner([ProcessResult(2, stdout=stdout, stderr="")])
+        client = SevenZip(Path("7z.exe"), runner=runner)
+        with self.assertRaises(SevenZipFailed) as ctx:
+            client.list(archive, password="secret")
+        self.assertEqual(ctx.exception.code, PK_VOLUME_INCOMPLETE)
+
 
 class ExitCodeTest(unittest.TestCase):
     def test_255_break_without_password_is_missing_password(self):

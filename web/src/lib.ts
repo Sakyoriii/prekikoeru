@@ -31,7 +31,8 @@ export function isNoMatch(t: Task): boolean {
 }
 
 export function isInterrupted(t: Task): boolean {
-  return t.state === 'attention' && t.errorCode === PK_INTERRUPTED;
+  if (t.state === 'attention' && t.errorCode === PK_INTERRUPTED) return true;
+  return t.kids.some((k) => isInterrupted(k));
 }
 
 export const PILL: Record<TaskState, [string, string]> = {
@@ -59,11 +60,13 @@ export function task(o: Partial<Task> & { rj: string; title: string }): Task {
 }
 
 export const fmt = (gb: number): string =>
-  gb >= 1
-    ? gb.toFixed(1) + ' GB'
-    : gb >= 0.001
-      ? Math.round(gb * 1024) + ' MB'
-      : Math.max(1, Math.round(gb * 1024 * 1024)) + ' KB';
+  gb <= 0
+    ? '—'
+    : gb >= 1
+      ? gb.toFixed(1) + ' GB'
+      : gb >= 0.001
+        ? Math.round(gb * 1024) + ' MB'
+        : Math.max(1, Math.round(gb * 1024 * 1024)) + ' KB';
 
 /** 写盘速度；0 表示还没采样到，不显示假的 0 MB/s。 */
 export const fmtSpeed = (mbps: number): string =>
@@ -154,6 +157,38 @@ export type StateCounts = ReturnType<typeof countByState>;
 
 export function doneKids(node: Task): number {
   return node.kids.filter((k) => rollup(k).state === 'done').length;
+}
+
+/** 列表（含任意层级子包）是否存在正在执行的任务。 */
+export function hasRunningTask(list: Task[]): boolean {
+  return list.some((t) => t.state === 'running' || hasRunningTask(t.kids));
+}
+
+/** 列表（含任意层级子包）是否存在排队中的任务。 */
+export function hasQueuedTask(list: Task[]): boolean {
+  return list.some((t) => t.state === 'queued' || hasQueuedTask(t.kids));
+}
+
+function isRestartableNode(t: Task): boolean {
+  if (t.state === 'failed' || t.state === 'password') return true;
+  if (t.state === 'skipped') return t.errorCode !== 'PK-0001';
+  if (t.state === 'attention') return !isNoMatch(t);
+  return false;
+}
+
+/** 统计「一键全部重启」会重新入队的任务数（与后端 TaskManager.retry_all 规则一致）。 */
+export function countRestartable(list: Task[]): number {
+  let total = 0;
+  for (const t of list) {
+    if (t.state === 'done' || isNoMatch(t)) {
+      total += countRestartable(t.kids);
+    } else if (isRestartableNode(t)) {
+      total += 1 + countRestartable(t.kids);
+    } else {
+      total += countRestartable(t.kids);
+    }
+  }
+  return total;
 }
 
 /** 行身份：优先用引擎 id，样例数据回落到 rj。 */

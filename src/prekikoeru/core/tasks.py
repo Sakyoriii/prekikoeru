@@ -80,6 +80,8 @@ class Task:
     current_file: Optional[str] = None
     # 解压阶段 7z 子进程的真实写盘速度（字节/秒），0 表示未采样到
     speed_bps: int = 0
+    # 源压缩包（含分卷）在磁盘上的字节数；任务未探测前供界面显示真实大小
+    source_size: int = 0
     archive: Optional[ArchiveInfo] = None
     error: Optional[TaskError] = None
     operations: List[Dict] = field(default_factory=list)

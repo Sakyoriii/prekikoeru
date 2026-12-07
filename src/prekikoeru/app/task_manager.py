@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from prekikoeru.core.passwords import TemporaryPasswordStore
-from prekikoeru.core.scan import volume_entry_point
+from prekikoeru.core.scan import archive_disk_size, volume_entry_point
 from prekikoeru.core.tasks import Stage, Task, TaskError, TaskStatus
 from prekikoeru.infra.dlsite.errors import PK_NO_MATCH
 from prekikoeru.infra.sqlite.state import TaskStore
@@ -147,9 +147,10 @@ class TaskManager:
             if (
                 not self._batch_touched
                 or self._stop.is_set()
-                or not self._resume.is_set()
                 or not self.is_idle()
             ):
+                return
+            if not self._resume.is_set() and self._auto_paused:
                 return
             self._batch_touched = False
             self._auto_paused = True
@@ -157,6 +158,13 @@ class TaskManager:
             last = self._last_task
         if last is not None:
             self._emit("batch_done", last, "批次完成")
+
+    def _clear_manual_pause_if_idle(self) -> None:
+        """队列被清空/取消至空闲时，把手动暂停收束成自动暂停，避免会话一直卡在 paused。"""
+        with self._lock:
+            if self.is_idle() and not self._resume.is_set() and not self._auto_paused:
+                self._auto_paused = True
+                self._batch_touched = False
 
     def wait_idle(self, timeout: Optional[float] = None) -> bool:
         deadline = None if timeout is None else time.monotonic() + timeout
@@ -181,6 +189,12 @@ class TaskManager:
     def is_paused(self) -> bool:
         return not self._resume.is_set()
 
+    def is_auto_paused(self) -> bool:
+        return bool(self._auto_paused and not self._resume.is_set())
+
+    def has_workers(self) -> bool:
+        return any(worker.is_alive() for worker in self._workers)
+
     # ---- public API ----------------------------------------------------
     def submit(
         self,
@@ -196,7 +210,12 @@ class TaskManager:
         except OSError:
             pass
         key = self._source_key(source)
-        task = Task(source=source, parent_id=parent_id, merge_into=merge_into)
+        task = Task(
+            source=source,
+            parent_id=parent_id,
+            merge_into=merge_into,
+            source_size=archive_disk_size(source),
+        )
         task.touch()
         # 查重 → 创建 → 入库 → 登记 → 入队必须在一个临界区里完成：
         # N 个 worker 可能同时提交同一个子包，分开加锁会生成两条任务、跑两遍。
@@ -332,6 +351,7 @@ class TaskManager:
                 if task.id in removable:
                     self._by_source.pop(key, None)
         self._drain_queue(remove)
+        self._clear_manual_pause_if_idle()
         return removed
 
     def _drain_queue(self, remove_ids: set) -> int:
@@ -375,6 +395,7 @@ class TaskManager:
             task.touch()
             self.store.upsert_task(task)
             self._drain_queue({task_id})
+            self._clear_manual_pause_if_idle()
             self._emit("cancelled", task)
         else:
             self._emit("cancel_requested", task)
@@ -393,6 +414,7 @@ class TaskManager:
             task.touch()
             self.store.upsert_task(task)
             self._drain_queue({task.id})
+            self._clear_manual_pause_if_idle()
             with self._lock:
                 self._skipped.add(task.id)
             self._emit("skipped", task, task.error.message)
@@ -409,12 +431,8 @@ class TaskManager:
             return self.cancel(task_id)
         return False
 
-    def retry(self, task_id: str) -> bool:
-        """复用原 Task 重新排队，避免同一来源出现重复行。"""
-        task = self.store.get_task(task_id)
-        if task is None:
-            return False
-        if task.status not in {
+    _RETRYABLE_STATUSES = frozenset(
+        {
             TaskStatus.DONE,
             TaskStatus.FAILED,
             TaskStatus.CANCELLED,
@@ -422,8 +440,87 @@ class TaskManager:
             TaskStatus.INTERRUPTED,
             TaskStatus.NEEDS_PASSWORD,
             TaskStatus.NEEDS_ATTENTION,
-        }:
-            return False
+        }
+    )
+    _CHILD_RETRYABLE_STATUSES = frozenset(
+        {
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+            TaskStatus.SKIPPED,
+            TaskStatus.INTERRUPTED,
+            TaskStatus.NEEDS_PASSWORD,
+            TaskStatus.NEEDS_ATTENTION,
+        }
+    )
+
+    @staticmethod
+    def _is_no_match(task: Task) -> bool:
+        return (
+            task.status == TaskStatus.NEEDS_ATTENTION
+            and task.error is not None
+            and task.error.code == PK_NO_MATCH
+        )
+
+    def _collect_retryable_descendants(
+        self,
+        parent_id: str,
+        children_by_parent: Dict[Optional[str], List[Task]],
+        seen: Optional[set] = None,
+    ) -> List[Task]:
+        """按树顺序收集所有可重试的未完成子包（已 DONE 或待补 RJ 的中间节点继续向下找）。"""
+        visited = seen if seen is not None else {parent_id}
+        result: List[Task] = []
+        for child in children_by_parent.get(parent_id, ()):
+            if child.id in visited:
+                continue
+            visited.add(child.id)
+            if child.status == TaskStatus.DONE or self._is_no_match(child):
+                result.extend(
+                    self._collect_retryable_descendants(child.id, children_by_parent, visited)
+                )
+            elif child.status in self._CHILD_RETRYABLE_STATUSES:
+                nested = self._collect_retryable_descendants(
+                    child.id, children_by_parent, visited
+                )
+                if nested:
+                    result.extend(nested)
+                else:
+                    result.append(child)
+            else:
+                result.extend(
+                    self._collect_retryable_descendants(child.id, children_by_parent, visited)
+                )
+        return result
+
+    def _has_active_descendant(
+        self,
+        parent_id: str,
+        children_by_parent: Dict[Optional[str], List[Task]],
+    ) -> bool:
+        stack = list(children_by_parent.get(parent_id, ()))
+        visited = {parent_id}
+        while stack:
+            child = stack.pop()
+            if child.id in visited:
+                continue
+            visited.add(child.id)
+            if child.status not in self._RETRYABLE_STATUSES:
+                return True
+            stack.extend(children_by_parent.get(child.id, ()))
+        return False
+
+    def _requeue_single(
+        self,
+        task: Task,
+        *,
+        all_tasks: Optional[Dict[str, Task]] = None,
+    ) -> None:
+        if task.parent_id and task.merge_into is None and all_tasks is not None:
+            parent = all_tasks.get(task.parent_id)
+            if parent is not None and parent.output_root is not None:
+                task.merge_into = parent.output_root
+        if task.source_size <= 0:
+            task.source_size = archive_disk_size(task.source)
         task.status = TaskStatus.QUEUED
         task.stage = None
         task.error = None
@@ -437,14 +534,151 @@ class TaskManager:
         with self._lock:
             self._cancel[task.id] = threading.Event()
             self._skipped.discard(task.id)
+            self._by_source[self._source_key(task.source)] = task
             generation = self._generation.get(task.id, 0) + 1
             self._generation[task.id] = generation
         self._emit("requeued", task)
         self._queue.put((task, generation))
+
+    def retry(self, task_id: str) -> bool:
+        """复用原 Task 重新排队；点父级包重试时自动级联重试未完成子包。"""
+        task = self.store.get_task(task_id)
+        if task is None:
+            return False
+        if task.status not in self._RETRYABLE_STATUSES:
+            return False
+
+        all_list = self.store.list_tasks() if hasattr(self.store, "list_tasks") else [task]
+        all_tasks = {item.id: item for item in all_list}
+        all_tasks[task.id] = task
+        children_by_parent: Dict[Optional[str], List[Task]] = {}
+        for item in all_list:
+            if item.parent_id:
+                children_by_parent.setdefault(item.parent_id, []).append(item)
+
+        child_targets = self._collect_retryable_descendants(task.id, children_by_parent)
+
+        if child_targets:
+            # 父包自身已解压完成（DONE 或仅待补 RJ）：直接重跑所有失败/未完成子包，
+            # 避免重复解压已完成的父包；若子包文件已全被删而父包仍在则退回重跑父包。
+            parent_extracted = task.status == TaskStatus.DONE or self._is_no_match(task)
+            if parent_extracted:
+                parent_exists = task.source.exists()
+                all_children_missing = parent_exists and all(
+                    not child.source.exists() for child in child_targets
+                )
+                if not all_children_missing:
+                    for child in child_targets:
+                        self._requeue_single(child, all_tasks=all_tasks)
+                    if self._auto_paused:
+                        self.resume()
+                    return True
+            else:
+                # 父包自身也处于失败/中断/跳过等状态：父包与子包一并重排队。
+                self._requeue_single(task, all_tasks=all_tasks)
+                for child in child_targets:
+                    self._requeue_single(child, all_tasks=all_tasks)
+                if self._auto_paused:
+                    self.resume()
+                return True
+        elif task.status == TaskStatus.DONE and self._has_active_descendant(
+            task.id, children_by_parent
+        ):
+            # 父包已完成且仍有子包在排队/解压中，不重复触发父包。
+            return False
+
+        self._requeue_single(task, all_tasks=all_tasks)
         # 明确点“重试”说明用户希望它继续跑；用户手动暂停时不会走到这里。
         if self._auto_paused:
             self.resume()
         return True
+
+    @classmethod
+    def _is_restartable(cls, task: Task) -> bool:
+        """是否属于「一键全部重启」应重跑的未完成/已停止任务。
+
+        包含：失败、上次中断、取消、手动跳过（非 PK-0001）、非待补 RJ 的需关注、待密码；
+        排除：已完成、历史已处理跳过（PK-0001）、仅待补 RJ（PK-2003）、排队中/运行中。
+        """
+        if task.status in {
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+            TaskStatus.INTERRUPTED,
+            TaskStatus.NEEDS_PASSWORD,
+        }:
+            return True
+        if task.status == TaskStatus.SKIPPED:
+            return not (task.error is not None and task.error.code == "PK-0001")
+        if task.status == TaskStatus.NEEDS_ATTENTION:
+            return not cls._is_no_match(task)
+        return False
+
+    def _collect_restartable_subtree(
+        self,
+        task: Task,
+        children_by_parent: Dict[Optional[str], List[Task]],
+        seen: set,
+    ) -> List[Task]:
+        if task.id in seen:
+            return []
+        seen.add(task.id)
+        if task.status == TaskStatus.DONE or self._is_no_match(task):
+            children_targets: List[Task] = []
+            for child in children_by_parent.get(task.id, ()):
+                children_targets.extend(
+                    self._collect_restartable_subtree(child, children_by_parent, seen)
+                )
+            if (
+                children_targets
+                and task.source.exists()
+                and all(not child.source.exists() for child in children_targets)
+            ):
+                return [task]
+            return children_targets
+        if self._is_restartable(task):
+            nested: List[Task] = []
+            for child in children_by_parent.get(task.id, ()):
+                nested.extend(
+                    self._collect_restartable_subtree(child, children_by_parent, seen)
+                )
+            return [task, *nested]
+        # 排队/运行中节点跳过自身，仍检查后代
+        nested = []
+        for child in children_by_parent.get(task.id, ()):
+            nested.extend(
+                self._collect_restartable_subtree(child, children_by_parent, seen)
+            )
+        return nested
+
+    def retry_all(self) -> List[Task]:
+        """一键重启所有可重启的未完成/已停止任务（跳过已完成、历史已处理和待补 RJ）。"""
+        all_list = self.store.list_tasks() if hasattr(self.store, "list_tasks") else []
+        if not all_list:
+            return []
+        all_tasks = {item.id: item for item in all_list}
+        children_by_parent: Dict[Optional[str], List[Task]] = {}
+        for item in all_list:
+            if item.parent_id:
+                children_by_parent.setdefault(item.parent_id, []).append(item)
+
+        roots = [
+            item
+            for item in all_list
+            if not item.parent_id or item.parent_id not in all_tasks
+        ]
+        seen: set = set()
+        targets: List[Task] = []
+        for root in roots:
+            targets.extend(
+                self._collect_restartable_subtree(root, children_by_parent, seen)
+            )
+        if not targets:
+            return []
+        for target in targets:
+            self._requeue_single(target, all_tasks=all_tasks)
+        if self.is_paused():
+            self.resume()
+        return targets
 
     def requeue_interrupted(self) -> List[Task]:
         tasks = self.store.list_tasks(TaskStatus.INTERRUPTED)

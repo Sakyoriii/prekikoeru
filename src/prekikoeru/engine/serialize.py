@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from prekikoeru.core.config import AppConfig
+from prekikoeru.core.scan import archive_disk_size
 from prekikoeru.core.tasks import Task, TaskStatus
 
 RJ_RE = re.compile(r"RJ\d{6,8}", re.IGNORECASE)
@@ -37,6 +38,16 @@ def _path(value: Optional[Path]) -> Optional[str]:
 
 def task_dict(task: Task) -> Dict[str, Any]:
     archive = task.archive
+    size_bytes = (
+        int(archive.total_size)
+        if (archive is not None and archive.total_size > 0)
+        else int(task.source_size or 0)
+    )
+    if size_bytes <= 0 and task.source is not None:
+        disk_size = archive_disk_size(task.source)
+        if disk_size > 0:
+            task.source_size = disk_size
+            size_bytes = disk_size
     return {
         "id": task.id,
         "parentId": task.parent_id,
@@ -52,7 +63,7 @@ def task_dict(task: Task) -> Dict[str, Any]:
         "speedBps": int(task.speed_bps),
         "source": _path(task.source),
         "outputRoot": _path(task.output_root),
-        "sizeBytes": int(archive.total_size) if archive else 0,
+        "sizeBytes": size_bytes,
         "volumeCount": archive.volume_count if archive else None,
         "isSplit": bool(archive.is_split) if archive else False,
         "encrypted": bool(archive.header_encrypted) if archive else False,

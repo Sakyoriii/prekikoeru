@@ -140,6 +140,31 @@ class SevenZip:
                     score -= 4
         return score
 
+    @staticmethod
+    def _listing_error_text(stdout: str, stderr: str) -> str:
+        """提取 `7z l -slt` 输出里的错误诊断文本。
+
+        7z 在列目录遇到缺卷/截断时常把 `ERRORS:\\nUnexpected end of archive` 写到
+        stdout 而不是 stderr；只看 stderr 会把缺卷误判成密码错误。
+        """
+        parts = []
+        if stderr and stderr.strip():
+            parts.append(stderr.strip())
+        if stdout:
+            lines = stdout.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            in_errors = False
+            for line in lines:
+                stripped = line.strip()
+                if stripped == "ERRORS:":
+                    in_errors = True
+                    continue
+                if in_errors:
+                    if not stripped or stripped.startswith("-") or " = " in line:
+                        in_errors = False
+                        continue
+                    parts.append(stripped)
+        return "\n".join(parts)
+
     def _list_once(
         self,
         archive: Path,
@@ -166,11 +191,12 @@ class SevenZip:
             raise SevenZipCancelled("PK-1901", "列目录已取消")
         if result.timed_out:
             raise SevenZipTimeout("PK-1900", "列目录超时")
+        diag = self._listing_error_text(result.stdout, result.stderr)
         error = classify_exit(
             result.returncode,
-            result.stderr,
+            diag,
             password_attempt=bool(password),
-            detail=result.stderr[-2000:],
+            detail=(result.stderr or diag)[-2000:],
         )
         if error is not None:
             raise error

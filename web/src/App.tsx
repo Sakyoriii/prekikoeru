@@ -11,7 +11,19 @@ import PasswordPrompt from './components/modals/PasswordPrompt';
 import RjPrompt from './components/modals/RjPrompt';
 import { useEngine } from './engine';
 import { api } from './api';
-import { PK_INTERRUPTED, PK_NO_MATCH, countByState, findTask, fmt, fmtSpeed, rollup } from './lib';
+import {
+  PK_NO_MATCH,
+  countByState,
+  countRestartable,
+  findTask,
+  fmt,
+  fmtSpeed,
+  hasQueuedTask,
+  hasRunningTask,
+  isInterrupted,
+  isNoMatch,
+  rollup,
+} from './lib';
 import { toPayload } from './settingsMap';
 import { DEFAULT_SETTINGS } from './types';
 import type { FillMode, ModalState, SettingsValues, Task } from './types';
@@ -99,8 +111,56 @@ export default function App() {
   const counts = countByState(tasks);
   const pendingPasswords = tasks.filter((t) => rollup(t).state === 'password');
   const selectedTask = selected ? findTask(tasks, selected) ?? null : null;
-  const running =
-    mode === 'live' ? engine.session?.state === 'running' : demoRunning;
+  const anyRunning = hasRunningTask(tasks);
+  const anyQueued = hasQueuedTask(tasks);
+  const anyActive = anyRunning || anyQueued;
+  const restartable = countRestartable(tasks);
+  const sessionState = mode === 'live' ? engine.session?.state : demoRunning ? 'running' : 'idle';
+
+  // 右上角主控按钮按「有活动 / 全终止」实时联动：
+  // - 有活动：未暂停且在跑/已启动 -> 暂停；手动暂停 -> 继续；新批次未启动 -> 开始
+  // - 全终止：存在可重启任务 -> 全部重启；全部完成或空列表 -> 重置为「开始」（置灰）
+  const runControl: {
+    label: string;
+    title: string;
+    disabled: boolean;
+    act: 'pause' | 'start' | 'retryAll' | 'noop';
+  } = anyActive
+    ? sessionState === 'paused'
+      ? {
+          label: '继续',
+          title: anyRunning
+            ? '当前任务结束后将暂停，点击立即继续处理排队任务'
+            : '继续处理队列中的任务',
+          disabled: false,
+          act: 'start',
+        }
+      : sessionState === 'running' || anyRunning
+        ? {
+            label: '暂停',
+            title: '暂停领取后续排队任务（当前解压任务平稳结束后停止）',
+            disabled: false,
+            act: 'pause',
+          }
+        : {
+            label: '开始',
+            title: '开始处理队列中的任务',
+            disabled: false,
+            act: 'start',
+          }
+    : restartable > 0
+      ? {
+          label: '全部重启',
+          title: `一键重新启动 ${restartable} 个未完成或已停止的任务`,
+          disabled: false,
+          act: 'retryAll',
+        }
+      : {
+          label: '开始',
+          title: tasks.length === 0 ? '请先添加压缩包' : '所有任务均已完成',
+          disabled: true,
+          act: 'noop',
+        };
 
   // 演示模式自己走秒；接了引擎就用引擎给的 elapsedSec（按过「开始」才计）。
   useEffect(() => {
@@ -164,7 +224,7 @@ export default function App() {
     else if (
       s === 'failed' ||
       s === 'skipped' ||
-      (s === 'attention' && t.errorCode === PK_INTERRUPTED)
+      (s === 'attention' && !isNoMatch(t) && isInterrupted(t))
     )
       void actions.retry(id);
     else if (s === 'done') void actions.reveal(id);
@@ -376,12 +436,16 @@ export default function App() {
         subtitle={
           tasks.length === 0
             ? `暂无任务${parallelLabel}`
-            : `本次 ${counts.all} 个包 · ${fmt(tasks.reduce((n, t) => n + t.size, 0))}${parallelLabel}`
+            : (() => {
+                const totalSize = tasks.reduce((n, t) => n + t.size, 0);
+                return `本次 ${counts.all} 个包${totalSize > 0 ? ` · ${fmt(totalSize)}` : ''}${parallelLabel}`;
+              })()
         }
         counts={counts}
         pendingPasswords={pendingPasswords.length}
-        running={running}
-        paused={mode === 'live' && engine.session?.state === 'paused'}
+        runLabel={runControl.label}
+        runTitle={runControl.title}
+        runDisabled={runControl.disabled}
         onAddFiles={addFiles}
         onAddFolder={addFolder}
         onOpenOutput={() => {
@@ -395,9 +459,15 @@ export default function App() {
         onPasswords={() => setModal({ kind: 'passwords' })}
         onTempPasswords={openTempPasswords}
         onToggleRun={() => {
+          if (runControl.disabled || runControl.act === 'noop') return;
           actions.clearBatch();
-          if (mode === 'live') void (running ? actions.pause() : actions.start());
-          else setDemoRunning((v) => !v);
+          if (mode === 'live') {
+            if (runControl.act === 'pause') void actions.pause();
+            else if (runControl.act === 'retryAll') void actions.retryAll();
+            else void actions.start();
+          } else {
+            setDemoRunning((v) => !v);
+          }
         }}
       />
 

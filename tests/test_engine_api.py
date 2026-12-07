@@ -105,6 +105,12 @@ class FakeManager:
     def is_paused(self) -> bool:
         return self.paused
 
+    def start(self) -> None:
+        self.started = True
+
+    def retry_all(self) -> List[Task]:
+        return list(self.requeue_result)
+
     def requeue_password_failed(self, extra_passwords: Optional[Sequence[str]] = None) -> List[Task]:
         self.requeue_calls += 1
         self.extra_passwords = list(extra_passwords or [])
@@ -733,4 +739,15 @@ def test_session_pause_and_resume(api):
     resumed = api.client.post("/api/session/resume", headers=AUTH)
     assert resumed.status_code == 200
     assert resumed.json()["state"] == "idle"
+    assert api.manager.paused is False
+
+
+def test_session_retry_all_endpoint(api):
+    t1 = Task(source=Path("H:/a/failed.zip"), id="t-fail", status=TaskStatus.QUEUED)
+    api.manager.requeue_result = [t1]
+    api.manager.paused = True
+    resp = api.client.post("/api/session/retry-all", headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["requeued"] == ["t-fail"]
     assert api.manager.paused is False

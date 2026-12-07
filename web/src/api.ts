@@ -252,6 +252,10 @@ export const api = {
   start: () => request<SessionDto>('/api/session/start', { method: 'POST' }),
   pause: () => request<SessionDto>('/api/session/pause', { method: 'POST' }),
   resume: () => request<SessionDto>('/api/session/resume', { method: 'POST' }),
+  retryAll: () =>
+    request<{ requeued: string[]; session: SessionDto }>('/api/session/retry-all', {
+      method: 'POST',
+    }),
 
   saveSettings: (values: Record<string, unknown>) =>
     request<{ settings: Record<string, unknown>; warnings?: string[] }>('/api/settings', {

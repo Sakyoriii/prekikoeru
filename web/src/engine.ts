@@ -131,6 +131,7 @@ export interface EngineActions {
   start: () => Promise<void>;
   pause: () => Promise<void>;
   resume: () => Promise<void>;
+  retryAll: () => Promise<void>;
   addPaths: (paths: string[]) => Promise<{ ids: string[]; skipped: string[] }>;
   retry: (id: string) => Promise<void>;
   /** 补 RJ 后只重跑改名；失败会抛出给调用方（输入框内联显示） */
@@ -259,6 +260,7 @@ export function useEngine(): EngineState {
               const next: Record<string, TaskDto> = {};
               for (const dto of snap.tasks ?? []) next[dto.id] = dto;
               setDtos(next);
+              setSession(snap.session ?? null);
               setCounts(snap.counts ?? null);
             })
             .catch(() => setDtos({}));
@@ -384,9 +386,26 @@ export function useEngine(): EngineState {
 
   const actions = useMemo<EngineActions>(
     () => ({
-      start: () => run(() => api.start()),
-      pause: () => run(() => api.pause()),
-      resume: () => run(() => api.resume()),
+      start: () =>
+        run(async () => {
+          const next = await api.start();
+          setSession(next);
+        }),
+      pause: () =>
+        run(async () => {
+          const next = await api.pause();
+          setSession(next);
+        }),
+      resume: () =>
+        run(async () => {
+          const next = await api.resume();
+          setSession(next);
+        }),
+      retryAll: () =>
+        run(async () => {
+          const res = await api.retryAll();
+          if (res?.session) setSession(res.session);
+        }),
       addPaths: async (paths) => {
         if (mode !== 'live') {
           setLastError('演示模式：没有引擎，添加只是提示');

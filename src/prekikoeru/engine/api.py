@@ -254,6 +254,13 @@ def create_app(
         except Exception as err:  # noqa: BLE001
             raise fail(err) from err
 
+    @app.post("/api/session/retry-all", dependencies=[Depends(require_token)])
+    def retry_all() -> Dict[str, Any]:
+        try:
+            return service.retry_all()
+        except Exception as err:  # noqa: BLE001
+            raise fail(err) from err
+
     @app.post("/api/session/pause", dependencies=[Depends(require_token)])
     def pause() -> Dict[str, Any]:
         try:

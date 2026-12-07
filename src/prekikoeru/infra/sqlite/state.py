@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     status TEXT NOT NULL,
     stage TEXT,
     output_root TEXT,
+    merge_into TEXT,
+    source_size INTEGER NOT NULL DEFAULT 0,
     password TEXT,
     attempts INTEGER NOT NULL DEFAULT 0,
     error_code TEXT,
@@ -52,6 +54,8 @@ _MIGRATIONS = (
     ("finished_at", "ALTER TABLE tasks ADD COLUMN finished_at TEXT"),
     ("rj_override", "ALTER TABLE tasks ADD COLUMN rj_override TEXT"),
     ("rj_candidates", "ALTER TABLE tasks ADD COLUMN rj_candidates TEXT"),
+    ("merge_into", "ALTER TABLE tasks ADD COLUMN merge_into TEXT"),
+    ("source_size", "ALTER TABLE tasks ADD COLUMN source_size INTEGER NOT NULL DEFAULT 0"),
 )
 
 
@@ -95,14 +99,16 @@ class TaskStore:
                 """
                 INSERT INTO tasks (
                     id, source, parent_id, name, status, stage, output_root,
+                    merge_into, source_size,
                     password, attempts, error_code, error_message, error_stage,
                     error_detail, rj_override, rj_candidates,
                     created_at, updated_at, started_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     source=excluded.source, parent_id=excluded.parent_id,
                     name=excluded.name, status=excluded.status, stage=excluded.stage,
-                    output_root=excluded.output_root, password=excluded.password,
+                    output_root=excluded.output_root, merge_into=excluded.merge_into,
+                    source_size=excluded.source_size, password=excluded.password,
                     attempts=excluded.attempts, error_code=excluded.error_code,
                     error_message=excluded.error_message, error_stage=excluded.error_stage,
                     error_detail=excluded.error_detail, rj_override=excluded.rj_override,
@@ -117,6 +123,8 @@ class TaskStore:
                     task.status.value,
                     task.stage.value if task.stage else None,
                     str(task.output_root) if task.output_root else None,
+                    str(task.merge_into) if task.merge_into else None,
+                    int(task.source_size or 0),
                     task.password,
                     task.attempts,
                     error.code if error else None,
@@ -216,6 +224,8 @@ class TaskStore:
             status=TaskStatus(row["status"]),
             stage=Stage(row["stage"]) if row["stage"] else None,
             output_root=Path(row["output_root"]) if row["output_root"] else None,
+            merge_into=Path(row["merge_into"]) if row["merge_into"] else None,
+            source_size=int(row["source_size"] or 0),
             password=row["password"],
             attempts=row["attempts"],
             rj_override=row["rj_override"],

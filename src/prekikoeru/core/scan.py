@@ -107,7 +107,7 @@ def _obfuscated_groups(files: Sequence[Path]) -> Dict[Path, Tuple[Path, ...]]:
 
 
 def archive_members(path: Path) -> List[Path]:
-    """返回一个包所属的全部分卷文件（用于 after_inner 清理）。"""
+    """返回一个包所属的全部分卷文件（用于 after_inner 清理与体积统计）。"""
     path = Path(path)
     try:
         files = [item for item in path.parent.iterdir() if item.is_file()]
@@ -123,6 +123,18 @@ def archive_members(path: Path) -> List[Path]:
     if volume is not None:
         return list(volume.paths)
     return [path]
+
+
+def archive_disk_size(path: Path) -> int:
+    """计算压缩包（含全部分卷）在磁盘上的实际总字节数；文件不存在时返回 0。"""
+    total = 0
+    for member in archive_members(path):
+        try:
+            if member.is_file():
+                total += int(member.stat().st_size)
+        except OSError:
+            continue
+    return total
 
 
 def find_nested_archives(
@@ -157,10 +169,15 @@ def find_nested_archives(
                 continue
             if not is_archive_candidate(path, blacklist=blacklist):
                 continue
-            volume = analyze_volume_set(files, path)
-            if volume is not None:
-                if path.resolve() != volume.entry_point.resolve():
+            renamed = detect_renamed_volume_set(files, path)
+            if renamed is not None:
+                if path.resolve() != renamed.entry.resolve():
                     continue
+            else:
+                volume = analyze_volume_set(files, path)
+                if volume is not None:
+                    if path.resolve() != volume.entry_point.resolve():
+                        continue
             found.append(path)
     return sorted(set(found))
 
@@ -234,6 +251,9 @@ def volume_entry_point(path: Path) -> Path:
         return path
     try:
         siblings = [item for item in path.parent.iterdir() if item.is_file()]
+        renamed = detect_renamed_volume_set(siblings, path)
+        if renamed is not None:
+            return renamed.entry
         volume = analyze_volume_set(siblings, path)
     except OSError:
         return path

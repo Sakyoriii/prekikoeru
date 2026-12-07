@@ -39,7 +39,7 @@ export default function Queue({
     const r = rollup(node);
     const st = ST[r.state];
     const noMatch = isNoMatch(node);
-    const interrupted = isInterrupted(node);
+    const interrupted = r.state === 'attention' && !noMatch && isInterrupted(node);
     const pct = noMatch ? '待补 RJ' : r.state === 'skipped' ? '—' : Math.round(r.p) + '%';
     const hasKids = node.kids.length > 0;
     const isCollapsed = collapsed[uid(node)] ?? node.open !== true;
@@ -112,7 +112,7 @@ export default function Queue({
               补 RJ
             </button>
           )}
-          <span className="meta">· {fmt(node.size)}</span>
+          {node.size > 0 && <span className="meta">· {fmt(node.size)}</span>}
           {hasKids && (
             <span className="count">
               {doneKids(node)}/{node.kids.length} 子包

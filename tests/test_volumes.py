@@ -131,6 +131,52 @@ class VolumeSetTest(unittest.TestCase):
         paths = self._touch("arc.7z.001", "arc.7z.002")
         self.assertIsNone(detect_renamed_volume_set(paths, paths[0]))
 
+    def test_obfuscated_mixed_numeric_zip_volumes(self):
+        parts = []
+        for idx in range(1, 6):
+            p = self.dir / f"1145141919810.z.{idx:03d}"
+            p.write_bytes((b"PK\x03\x04" if idx == 1 else b"\x00\x00\x00\x00") + b"a" * 60)
+            parts.append(p)
+        last = self.dir / "1145141919810.z i p.006"
+        last.write_bytes(b"b" * 32)
+        parts.append(last)
+
+        for target in (parts[0], parts[2], last):
+            plan = detect_renamed_volume_set(parts, target)
+            self.assertIsNotNone(plan)
+            self.assertEqual(plan.kind, "obfuscated_numeric")
+            self.assertEqual(plan.entry, parts[0])
+            self.assertEqual(plan.members, tuple(parts))
+            self.assertEqual(
+                plan.canonical,
+                tuple(f"1145141919810.zip.{i:03d}" for i in range(1, 7)),
+            )
+
+    def test_obfuscated_mixed_canonical_and_spaced_zip(self):
+        first = self.dir / "arc.zip.001"
+        first.write_bytes(b"PK\x03\x04" + b"x" * 60)
+        second = self.dir / "arc.z i p.002"
+        second.write_bytes(b"y" * 20)
+        plan = detect_renamed_volume_set([first, second], first)
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan.canonical, ("arc.zip.001", "arc.zip.002"))
+
+    def test_obfuscated_numeric_rejects_duplicate_volume_numbers(self):
+        p1 = self.dir / "arc.z.001"
+        p1.write_bytes(b"PK\x03\x04" + b"x" * 60)
+        p1b = self.dir / "arc.7z.001"
+        p1b.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"x" * 58)
+        p2 = self.dir / "arc.z i p.002"
+        p2.write_bytes(b"y" * 20)
+        self.assertIsNone(detect_renamed_volume_set([p1, p1b, p2], p1))
+
+    def test_bare_numeric_split_is_not_materialized(self):
+        first = self.dir / "arc.001"
+        first.write_bytes(b"PK\x03\x04" + b"x" * 60)
+        second = self.dir / "arc.002"
+        second.write_bytes(b"y" * 20)
+        self.assertIsNone(detect_renamed_volume_set([first, second], first))
+
     def test_missing_prefix_marks_offset_numbering(self):
         paths = self._touch("RJ01749222.77")
         result = analyze_volume_set(paths, paths[0])

@@ -70,7 +70,7 @@ SSE 是浏览器原生的单向流（`EventSource`），服务端只管往连接
 |---|---|---|---|
 | POST | `/api/tasks` | `{paths:[str], force?:bool}` | 展开目录、只提交分卷首卷；返回 `{ids, skipped}` |
 | POST | `/api/tasks/{id}/password` | `{secret, remember?}` | 给单任务补密码并重试 |
-| POST | `/api/tasks/{id}/retry` | — | 重试 |
+| POST | `/api/tasks/{id}/retry` | — | 重试；点已完成父包重试时自动级联重试其下所有未完成/失败子包（保留 `merge_into`），不重复解压父包 |
 | POST | `/api/tasks/{id}/rename` | `{rjcode}` | 缺 RJ（PK-2003）时补号，只重跑改名，不解压；返回 `{task}` |
 | POST | `/api/tasks/{id}/rj` | `{rjcode}` | 任意状态提前补 RJ；排队/运行中只记覆盖值，待补状态立刻改名；返回 `{task}` |
 | POST | `/api/metadata/batch` | `{rjcodes:[str]}` | 批量解析候选作品名（DLsite 缓存）；返回 `{works:[{rj,title}]}` |
@@ -79,7 +79,7 @@ SSE 是浏览器原生的单向流（`EventSource`），服务端只管往连接
 | DELETE | `/api/tasks/{id}` | — | 从列表移除（运行中会先取消） |
 | POST | `/api/tasks/clear` | `{allTasks?:bool}` | 清空；默认只清结束项（关窗内部调用保留 `NEEDS_PASSWORD / NEEDS_ATTENTION / INTERRUPTED` 及父链） |
 | POST | `/api/reveal` | `{taskId}` 或 `{target:"output"\|"recycle"}` | 打开任务输出目录 / 输出根 / 回收站；回收站不存在会自动建目录 |
-| POST | `/api/session/start` `/pause` `/resume` | — | 开始/暂停/继续 |
+| POST | `/api/session/start` `/pause` `/resume` `/retry-all` | — | 开始/柔和暂停/继续/一键全部重启（全终止时重排失败、中断、取消、手动跳过与待密码任务，返回 `{requeued, session}`） |
 | PUT | `/api/settings` | `{values}` | 增量补丁；整批校验后落盘，返回 `{settings, warnings}`（警告不阻塞保存） |
 | POST | `/api/settings/validate` | `{values}` | 只校验，返回 `{errors, warnings}` |
 | POST | `/api/settings/export` `/import` | `{values}` / `{text}` | YAML 导出/解析（也兼容 JSON） |
@@ -97,6 +97,8 @@ SSE 是浏览器原生的单向流（`EventSource`），服务端只管往连接
 >
 > `task_dict` 增加 `hasRj` / `rjOverride` / `rjCandidates`：`hasRj=false` 且任务在排队/运行时，
 > 前端可直接「提前补 RJ」；`rename` 阶段内层包出现多个 RJ 时，`rjCandidates` 列出候选。
+> `sizeBytes` 在任务排队尚未探测前即按磁盘全部分卷总字节数返回（并持久化 `source_size`），探测后切为归档内总量。
+> `session.state` 区分手动暂停与批次完成自动暂停：队列全终止（0 在途、0 排队）时一律回到 `idle`；`remove` / `clear_tasks` 后同步广播 `session`。
 > 设置保存成功后同步 `pipeline.output_root` 并重建 `DlsiteClient`（proxy/timeout 热应用）。
 > `warnings` 目前有两类：`deletion.mode=recycle` 且回收站与输出目录**不在同一卷**时提醒——同卷删除只是
 > rename（几乎不读写数据），跨卷会退化成「复制 + 删除」，每个包整份读写一遍，明显拖慢解压；
@@ -151,7 +153,7 @@ data: {"seq":1043,"type":"task.updated","at":"...","data":{"task":{"id":"RJ01055
 | type | 触发 | `data` 关键字段 |
 |---|---|---|
 | `snapshot` | 连接建立/慢消费者重连 | `tasks[]`, `counts`, `settings`, `session`, `seq` |
-| `session` | 开始/暂停/批次结束 | `session`（`state/running/done/failed/elapsedSec`） |
+| `session` | 开始/暂停/继续/全部重启/批次结束/移除或清空任务 | `session`（`state/elapsedSec/concurrency`） |
 | `task.added` | 新任务入队（含子包） | `task`（完整对象） |
 | `task.updated` | 状态/阶段/错误变化 | `task`、`reason`（TaskEvent kind） |
 | `task.progress` | 进度/速度 | `task`（10 Hz 节流） |
